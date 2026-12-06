@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { loadEnv } from './env.mjs';
 import { createStore, STATUSES } from './store.mjs';
 import { createJobs } from './jobs.mjs';
-import { COUNTRIES } from './places.mjs';
+import { COUNTRIES, getProvider } from './discovery/index.mjs';
+import { listNiches, resolveSelection, ALL_NICHES, DEFAULT_NICHE } from './niches.mjs';
+import { createUsage } from './usage.mjs';
 import { leadsToCsv } from './export.mjs';
 import { pushToCrm, crmConfigured } from './crm.mjs';
 import { HIGH_THRESHOLD } from './scoring.mjs';
@@ -19,7 +21,20 @@ const STATIC = {
 const SEARCH_LIMIT = { max: 10, windowMs: 3600_000 }; // searches per hour
 
 export function createServer({ env = process.env, store = createStore(), jobsOverrides = {} } = {}) {
-  const jobs = createJobs({ store, env, ...jobsOverrides });
+  const provider = getProvider(env.DISCOVERY_PROVIDER);
+  const usage = createUsage({ store, env, provider });
+  const jobs = createJobs({ store, env, provider, usage, ...jobsOverrides });
+
+  // Validates a search request and resolves it to concrete niche/category searches. Throws 400 on bad input.
+  function parseSearch(body) {
+    const city = String(body.city || '').trim();
+    if (!COUNTRIES[body.country]) throw Object.assign(new Error('Country must be USA or UK'), { status: 400 });
+    if (city.length < 2 || city.length > 80 || !/^[\p{L}\p{M}\s.'’,-]+$/u.test(city)) throw Object.assign(new Error('Enter a valid city name'), { status: 400 });
+    const niche = body.niche || DEFAULT_NICHE; // older clients send only a category
+    const category = body.category || 'all';
+    const selection = resolveSelection(niche, category);
+    return { country: body.country, city, niche, category, selection };
+  }
   const searchTimes = [];
 
   const send = (res, status, body, type = 'application/json', extra = {}) => {
@@ -57,24 +72,31 @@ export function createServer({ env = process.env, store = createStore(), jobsOve
 
     if (req.method === 'GET' && url.pathname === '/api/config') {
       return send(res, 200, {
-        hasPlacesKey: !!env.GOOGLE_PLACES_API_KEY, hasPsiKey: !!env.PSI_API_KEY, crmConfigured: crmConfigured(env),
-        placesUsedThisMonth: store.placesUsage(), placesMonthlyCap: Number(env.PLACES_MONTHLY_CAP) || 900,
+        niches: listNiches(), allNichesId: ALL_NICHES, usage: usage.snapshot(), maxProspects: 15,
+        hasPlacesKey: !!env[provider.keyEnv], hasPsiKey: !!env.PSI_API_KEY, crmConfigured: crmConfigured(env),
+        placesUsedThisMonth: store.placesUsage(), placesMonthlyCap: usage.limits.monthlyRequestCap,
         statuses: STATUSES, countries: Object.keys(COUNTRIES), highThreshold: HIGH_THRESHOLD,
       });
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/usage') return send(res, 200, usage.snapshot());
+
+    // Cost/usage preview. Makes no billed request.
+    if (req.method === 'POST' && url.pathname === '/api/search/estimate') {
+      const s = parseSearch(await readJson(req));
+      return send(res, 200, { ...usage.estimate(s.selection.length), searches: s.selection });
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/search') {
-      const body = await readJson(req);
-      const city = String(body.city || '').trim();
-      if (!COUNTRIES[body.country]) return fail(res, 400, 'Country must be USA or UK');
-      if (!['plumbing', 'hvac', 'both'].includes(body.category)) return fail(res, 400, 'Category must be plumbing, hvac or both');
-      if (city.length < 2 || city.length > 80 || !/^[\p{L}\p{M}\s.'’,-]+$/u.test(city)) return fail(res, 400, 'Enter a valid city name');
+      const s = parseSearch(await readJson(req));
+      const est = usage.estimate(s.selection.length);
+      if (!est.allowed) return send(res, 429, { error: est.reason, estimate: est });
       const now = Date.now();
       while (searchTimes.length && now - searchTimes[0] > SEARCH_LIMIT.windowMs) searchTimes.shift();
       if (searchTimes.length >= SEARCH_LIMIT.max) return fail(res, 429, `Search limit reached (${SEARCH_LIMIT.max} per hour)`);
-      const job = jobs.start({ country: body.country, city, category: body.category });
+      const job = jobs.start({ country: s.country, city: s.city, niche: s.niche, category: s.category });
       searchTimes.push(now);
-      return send(res, 202, { jobId: job.id });
+      return send(res, 202, { jobId: job.id, estimate: est });
     }
 
     let m;

@@ -8,7 +8,10 @@ import { analyzeSite } from '../app/analysis.mjs';
 import { scoreLead } from '../app/scoring.mjs';
 import { recommend } from '../app/recommend.mjs';
 import { leadsToCsv } from '../app/export.mjs';
-import { normalizePlace, discover, isChain } from '../app/places.mjs';
+import { normalizePlace, discover, isChain } from '../app/discovery/google-places.mjs';
+import { resolveSelection, buildQueries, listNiches } from '../app/niches.mjs';
+import { createUsage } from '../app/usage.mjs';
+import { getProvider } from '../app/discovery/index.mjs';
 import { createStore } from '../app/store.mjs';
 import { createServer } from '../app/server.mjs';
 
@@ -130,8 +133,10 @@ test('places parsing, chain filter, thresholds, dedupe and interleave (mocked HT
     return new Response(JSON.stringify({ places }), { status: 200 });
   };
   let billed = 0;
-  const { places, stats } = await discover({ apiKey: 'K', country: 'USA', city: 'Austin', trades: ['plumbing', 'hvac'], beforeRequest: () => billed++ });
+  const queries2 = buildQueries(resolveSelection('plumbing_hvac', 'all'), 'Austin', 'United States');
+  const { places, stats } = await discover({ apiKey: 'K', country: 'USA', queries: queries2, beforeRequest: () => billed++ });
   assert.deepEqual(places.map((p) => p.id), ['p1', 'h1']);
+  assert.deepEqual(places[0].associations, [{ niche: 'plumbing_hvac', category: 'plumbing' }]);
   assert.equal(stats.duplicates, 1); assert.equal(stats.chains, 1); assert.equal(stats.belowThreshold, 2);
   assert.equal(billed, 2);
   assert.match(queries[0], /Austin, United States/);
@@ -140,7 +145,7 @@ test('places parsing, chain filter, thresholds, dedupe and interleave (mocked HT
 test('places API failure surfaces a clean error without the key', async (t) => {
   const origFetch = globalThis.fetch; t.after(() => { globalThis.fetch = origFetch; });
   globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: 'API key SECRETKEY invalid' } }), { status: 403 });
-  await assert.rejects(discover({ apiKey: 'SECRETKEY', country: 'UK', city: 'Leeds', trades: ['hvac'] }), (e) => /Places API 403/.test(e.message) && !e.message.includes('SECRETKEY'));
+  await assert.rejects(discover({ apiKey: 'SECRETKEY', country: 'UK', queries: buildQueries(resolveSelection('plumbing_hvac', 'hvac'), 'Leeds', 'United Kingdom') }), (e) => /Places API 403/.test(e.message) && !e.message.includes('SECRETKEY'));
 });
 
 test('CSV export: columns, evidence, formula-injection protection', () => {
@@ -195,14 +200,87 @@ test('server: validation, rate limit, job flow, tracking, export, security check
   assert.equal(again.length, 1); assert.equal(again[0].status, 'Emailed'); assert.equal(again[0].notes, 'called office');
 });
 
-test('monthly Places cap stops billed requests', async (t) => {
+test('monthly cap blocks a search before it starts, and nothing is billed', async (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'lf-'));
   const store = createStore(path.join(dir, 'store.json'));
   store.countPlacesRequest(); store.countPlacesRequest();
-  const srv = createServer({ env: { GOOGLE_PLACES_API_KEY: 'K', PLACES_MONTHLY_CAP: '2' }, store, jobsOverrides: { discoverFn: (a) => discover({ ...a, trades: ['hvac'], city: 'Leeds', country: 'UK' }) } });
+  let called = 0;
+  const srv = createServer({ env: { GOOGLE_PLACES_API_KEY: 'K', PLACES_MONTHLY_CAP: '2' }, store, jobsOverrides: { discoverFn: async () => { called++; return { places: [], stats: {} }; } } });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => srv.close());
   const base = `http://127.0.0.1:${srv.address().port}`;
-  const { jobId } = await (await fetch(base + '/api/search', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ country: 'UK', city: 'Leeds', category: 'hvac' }) })).json();
+  const r = await fetch(base + '/api/search', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ country: 'UK', city: 'Leeds', niche: 'plumbing_hvac', category: 'hvac' }) });
+  assert.equal(r.status, 429);
+  const body = await r.json();
+  assert.match(body.error, /Monthly Google Places request cap/); assert.equal(body.estimate.allowed, false);
+  assert.equal(called, 0);
+});
+
+test('a running search stops mid-way when a limit would be exceeded', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lf-'));
+  const store = createStore(path.join(dir, 'store.json'));
+  // Preflight (worst case 2 requests) passes under a cap of 3, but this fake provider tries to make 5.
+  const srv = createServer({ env: { GOOGLE_PLACES_API_KEY: 'K', PLACES_MONTHLY_CAP: '3' }, store, jobsOverrides: { discoverFn: async ({ beforeRequest }) => { for (let i = 0; i < 5; i++) beforeRequest(); return { places: [], stats: {} }; } } });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => srv.close());
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const { jobId } = await (await fetch(base + '/api/search', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ country: 'UK', city: 'Leeds', niche: 'plumbing_hvac', category: 'hvac' }) })).json();
   let job; for (let i = 0; i < 50; i++) { job = await (await fetch(`${base}/api/jobs/${jobId}`)).json(); if (job.stage === 'error') break; await new Promise((r) => setTimeout(r, 50)); }
   assert.equal(job.stage, 'error'); assert.match(job.errors[0], /Monthly Google Places request cap/);
+  assert.equal(store.placesUsage(), 3); // stopped exactly at the cap
+});
+
+test('niche registry: selection, validation and "all"', () => {
+  assert.deepEqual(listNiches().map((n) => n.id), ['plumbing_hvac', 'dental', 'real_estate']);
+  assert.equal(resolveSelection('plumbing_hvac', 'both').length, 2); // legacy alias
+  assert.deepEqual(resolveSelection('dental'), [{ niche: 'dental', category: 'dentist' }]);
+  assert.equal(resolveSelection('all').length, 4);
+  assert.throws(() => resolveSelection('florist'), /Unknown niche/);
+  assert.throws(() => resolveSelection('dental', 'hvac'), /Unknown category/);
+  assert.match(buildQueries(resolveSelection('dental'), 'Leeds', 'United Kingdom')[0].text, /^dentist in Leeds, United Kingdom$/);
+  assert.equal(isChain('Aspen Dental', 'dental'), true);
+  assert.equal(isChain('Aspen Dental', 'plumbing_hvac'), false);
+  assert.equal(normalizePlace({ id: 'z', displayName: { text: 'Z' }, websiteUri: 'https://www.zillow.com/profile/z' }, 'real_estate').website, null);
+  assert.equal(normalizePlace({ id: 'z', displayName: { text: 'Z' }, websiteUri: 'https://www.zillow.com/profile/z' }, 'dental').website, 'https://www.zillow.com/profile/z');
+});
+
+test('same business found by several searches keeps every niche/category association', async (t) => {
+  const mk = (id, name) => ({ id, displayName: { text: name }, rating: 4.8, userRatingCount: 90, websiteUri: `https://${id}.example.com`, nationalPhoneNumber: '555', businessStatus: 'OPERATIONAL' });
+  const origFetch = globalThis.fetch; t.after(() => { globalThis.fetch = origFetch; });
+  globalThis.fetch = async () => new Response(JSON.stringify({ places: [mk('shared', 'Shared Co'), mk('only', 'Only Co')] }), { status: 200 });
+  const { places } = await discover({ apiKey: 'K', country: 'USA', queries: buildQueries(resolveSelection('all'), 'Austin', 'United States') });
+  const shared = places.find((p) => p.id === 'shared');
+  assert.equal(shared.associations.length, 4); // plumbing, hvac, dentist, real estate: none lost
+  assert.ok(places.length <= 15);
+});
+
+test('usage: free tier, spend limit and per-search limit are enforced before searching', () => {
+  const provider = getProvider();
+  const mkStore = (month, day = 0) => ({ placesUsage: () => month, placesUsageDay: () => day });
+  const u = (env, month, day) => createUsage({ store: mkStore(month, day), env, provider });
+  // defaults: cap 900 (under the 1,000 free), spend limit $0
+  const e1 = u({}, 0).estimate(4);
+  assert.equal(e1.maxRequests, 8); assert.equal(e1.allowed, true); assert.equal(e1.chargedUsd, 0); assert.equal(e1.listPriceUsd, 0.28);
+  assert.equal(u({}, 899).estimate(1).allowed, false);
+  // raising the request cap alone never allows paid usage
+  const e2 = u({ PLACES_MONTHLY_CAP: '5000' }, 999).estimate(1);
+  assert.equal(e2.allowed, false); assert.match(e2.reason, /spend limit/);
+  // explicit spend limit allows it, and the estimate shows the USD charge
+  const e3 = u({ PLACES_MONTHLY_CAP: '5000', PLACES_MONTHLY_SPEND_LIMIT_USD: '1' }, 999).estimate(1);
+  assert.equal(e3.allowed, true); assert.equal(e3.chargedUsd, 0.035);
+  assert.equal(u({}, 0).check(1, { searchUsed: 10 }).allowed, false); // per-search limit
+  assert.equal(u({}, 0, 60).check(1).allowed, false); // daily cap
+  assert.equal(u({ PLACES_MONTHLY_CAP: '0' }, 0).check(1).allowed, false); // 0 is respected, not treated as unset
+});
+
+test('usage and estimate endpoints', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lf-'));
+  const srv = createServer({ env: { GOOGLE_PLACES_API_KEY: 'K' }, store: createStore(path.join(dir, 'store.json')) });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => srv.close());
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const usage = await (await fetch(base + '/api/usage')).json();
+  assert.equal(usage.limits.monthlyRequestCap, 900); assert.equal(usage.usage.month, 0);
+  const post = (b) => fetch(base + '/api/search/estimate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+  const est = await (await post({ country: 'USA', city: 'Austin', niche: 'all' })).json();
+  assert.equal(est.maxRequests, 8); assert.equal(est.searches.length, 4); assert.equal(est.chargedUsd, 0);
+  assert.equal((await post({ country: 'USA', city: 'Austin', niche: 'nope' })).status, 400);
+  assert.equal((await (await fetch(base + '/api/usage')).json()).usage.month, 0); // estimating bills nothing
 });

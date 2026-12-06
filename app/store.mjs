@@ -10,9 +10,9 @@ export const ANALYSIS_TTL_MS = 7 * 24 * 3600 * 1000;
 const USER_FIELDS = ['saved', 'status', 'notes', 'outreachDate', 'nextFollowUp', 'crmId', 'discoveredAt'];
 
 export function createStore(file = fileURLToPath(new URL('../data/store.json', import.meta.url))) {
-  let data = { leads: {}, psi: {}, usage: {} };
+  let data = { leads: {}, psi: {}, usage: {}, usageDaily: {} };
   if (existsSync(file)) {
-    try { data = { leads: {}, psi: {}, usage: {}, ...JSON.parse(readFileSync(file, 'utf8')) }; }
+    try { data = { leads: {}, psi: {}, usage: {}, usageDaily: {}, ...JSON.parse(readFileSync(file, 'utf8')) }; }
     catch (err) { throw new Error(`Could not read ${file}: ${err.message}. Fix or delete it to continue.`); }
   }
   let timer = null;
@@ -24,6 +24,7 @@ export function createStore(file = fileURLToPath(new URL('../data/store.json', i
   };
   const persist = () => { clearTimeout(timer); timer = setTimeout(flush, 200); };
   const month = () => new Date().toISOString().slice(0, 7);
+  const day = () => new Date().toISOString().slice(0, 10);
 
   return {
     flush,
@@ -63,6 +64,12 @@ export function createStore(file = fileURLToPath(new URL('../data/store.json', i
       set(host, v) { data.psi[host] = v; persist(); },
     },
     placesUsage: () => data.usage[month()] || 0,
-    countPlacesRequest() { data.usage[month()] = (data.usage[month()] || 0) + 1; persist(); },
+    placesUsageDay: () => data.usageDaily[day()] || 0,
+    countPlacesRequest() {
+      data.usage[month()] = (data.usage[month()] || 0) + 1;
+      data.usageDaily[day()] = (data.usageDaily[day()] || 0) + 1;
+      for (const d of Object.keys(data.usageDaily).sort().slice(0, -40)) delete data.usageDaily[d]; // keep ~40 days
+      persist();
+    },
   };
 }
