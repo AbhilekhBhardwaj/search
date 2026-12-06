@@ -13,3 +13,11 @@ export function loadEnv() {
     }
   } catch { /* no .env file: fine */ }
 }
+
+// Secrets must never reach logs, API responses, saved files or error messages. Replaces any configured secret value.
+const SECRET_NAMES = ['GOOGLE_PLACES_API_KEY', 'PSI_API_KEY', 'SUPABASE_SERVICE_ROLE_KEY'];
+export function redactSecrets(text, env = process.env) {
+  let out = String(text ?? '');
+  for (const n of SECRET_NAMES) { const v = env[n]; if (v && v.length >= 4) out = out.split(v).join(`[${n}]`); }
+  return out;
+}

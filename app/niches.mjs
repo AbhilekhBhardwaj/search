@@ -86,3 +86,8 @@ export function labelFor({ niche, category }) {
   const n = NICHES[niche];
   return n ? `${n.label} › ${n.categories[category]?.label || category}` : `${niche} › ${category}`;
 }
+
+// Legacy flat list of plumbing/HVAC categories, kept only for the current UI and CSV until the UI phase.
+export function legacyTrades(associations) {
+  return [...new Set((associations || []).filter((a) => a.niche === 'plumbing_hvac').map((a) => a.category))];
+}

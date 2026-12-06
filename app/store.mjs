@@ -1,28 +1,109 @@
 // Local JSON file store (free, no database needed). Leads are keyed by Google place id, which also dedupes
 // repeat searches. Your own fields (saved, status, notes, dates) survive re-discovery.
-import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
+//
+// Files (next to each other, in data/ by default):
+//   store.json  leads, PageSpeed cache. Versioned (schemaVersion). Written shortly after a change and on exit.
+//   usage.json  Places request counters. Written SYNCHRONOUSLY (and fsynced) before every billed request, and kept in
+//               its own file so losing or resetting store.json can never reset the usage counters.
+import { mkdirSync, readFileSync, existsSync, renameSync, openSync, writeSync, fsyncSync, closeSync, copyFileSync, constants } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { legacyTrades } from './niches.mjs';
 
-export const STATUSES = ['Not Contacted', 'Emailed', 'Replied', 'Call Booked', 'Quoted', 'Won', 'Lost']; // same as the CRM
+export const SCHEMA_VERSION = 2;
+export const STATUSES = ['Not Contacted', 'Emailed', 'Replied', 'Call Booked', 'Quoted', 'Won', 'Lost'];
 const PSI_TTL_MS = 7 * 24 * 3600 * 1000;
 export const ANALYSIS_TTL_MS = 7 * 24 * 3600 * 1000;
 const USER_FIELDS = ['saved', 'status', 'notes', 'outreachDate', 'nextFollowUp', 'crmId', 'discoveredAt'];
 
-export function createStore(file = fileURLToPath(new URL('../data/store.json', import.meta.url))) {
-  let data = { leads: {}, psi: {}, usage: {}, usageDaily: {} };
-  if (existsSync(file)) {
-    try { data = { leads: {}, psi: {}, usage: {}, usageDaily: {}, ...JSON.parse(readFileSync(file, 'utf8')) }; }
-    catch (err) { throw new Error(`Could not read ${file}: ${err.message}. Fix or delete it to continue.`); }
+// Write to a temp file, fsync it, then rename over the target, so a crash leaves either the old or the new file.
+function writeAtomicSync(file, text) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  const fd = openSync(tmp, 'w');
+  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  renameSync(tmp, file);
+}
+
+function readJson(file, what, hint) {
+  try { return JSON.parse(readFileSync(file, 'utf8')); }
+  catch (err) { throw new Error(`Could not read ${what} (${file}): ${err.message}. ${hint}`); }
+}
+
+const assocKey = (a) => `${a.niche}/${a.category}`;
+export function mergeAssociations(...lists) {
+  const m = new Map();
+  for (const list of lists) for (const a of list || []) m.set(assocKey(a), { niche: a.niche, category: a.category });
+  return [...m.values()];
+}
+
+// Upgrades an old store object in memory. Never drops data: unknown fields are kept.
+//   v1 (no schemaVersion): leads had `trades` only, score/analysis were overwritten in place, usage lived in store.json.
+//   v2: leads have `associations` and `history`; usage is in usage.json.
+export function migrateStore(data) {
+  const from = data.schemaVersion ?? 1;
+  if (from > SCHEMA_VERSION) throw new Error(`store.json is schema version ${from}, newer than this app understands (${SCHEMA_VERSION}). Update the app instead of opening it with an older one.`);
+  const out = { ...data, leads: { ...(data.leads || {}) }, psi: data.psi || {} };
+  if (from < 2) {
+    for (const [id, l] of Object.entries(out.leads)) {
+      out.leads[id] = {
+        ...l,
+        associations: l.associations || (l.trades || []).map((category) => ({ niche: 'plumbing_hvac', category })),
+        history: l.history || [],
+      };
+    }
   }
+  out.schemaVersion = SCHEMA_VERSION;
+  return { data: out, from };
+}
+
+const sameJson = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+// If the analysis time, score or recommendations changed, the previous result is archived first.
+const snapshotNeeded = (prev, next) =>
+  (prev.analysis || prev.score) && !(sameJson(prev.analysis?.checkedAt, next.analysis?.checkedAt) && sameJson(prev.score, next.score) && sameJson(prev.recommendations, next.recommendations));
+
+const snapshotOf = (l) => structuredClone({
+  recordedAt: l.updatedAt || l.analysis?.checkedAt || null,   // when this result was produced
+  supersededAt: new Date().toISOString(),                      // when a newer one replaced it
+  analysisAt: l.analysis?.checkedAt ?? null,
+  analysis: l.analysis ?? null, score: l.score ?? null, recommendations: l.recommendations ?? null,
+  inputs: { rating: l.rating ?? null, reviewCount: l.reviewCount ?? null, website: l.website ?? null, phone: l.phone ?? null },
+});
+
+export function createStore(file = fileURLToPath(new URL('../data/store.json', import.meta.url))) {
+  const usageFile = path.join(path.dirname(file), 'usage.json');
+  let data = { schemaVersion: SCHEMA_VERSION, leads: {}, psi: {} };
+  let legacyUsage = null;
+
+  if (existsSync(file)) {
+    const raw = readJson(file, 'the lead store', 'Fix or delete it to continue.');
+    const { data: migrated, from } = migrateStore(raw);
+    data = migrated;
+    if (from < SCHEMA_VERSION) {
+      // Keep an untouched copy of the old file before the first rewrite. Never overwritten if it already exists.
+      try { copyFileSync(file, `${file}.v${from}.bak`, constants.COPYFILE_EXCL); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+      legacyUsage = { months: raw.usage || {}, days: raw.usageDaily || {} };
+      delete data.usage; delete data.usageDaily;
+      writeAtomicSync(file, JSON.stringify(data, null, 2));
+    }
+  }
+
+  // Usage counters. A damaged usage file is an error, not a reset: guessing zero could allow unexpected billing.
+  let usage = { schemaVersion: 1, months: {}, days: {} };
+  if (existsSync(usageFile)) {
+    const u = readJson(usageFile, 'the usage counters', 'The app will not start without it. If you delete it, usage resets to zero, so first check your usage in the Google Cloud console.');
+    usage = { schemaVersion: 1, months: u.months || {}, days: u.days || {} };
+  }
+  if (legacyUsage) { // fold counters from an old store.json in, keeping the larger value
+    for (const [k, v] of Object.entries(legacyUsage.months)) usage.months[k] = Math.max(usage.months[k] || 0, Number(v) || 0);
+    for (const [k, v] of Object.entries(legacyUsage.days)) usage.days[k] = Math.max(usage.days[k] || 0, Number(v) || 0);
+    writeAtomicSync(usageFile, JSON.stringify(usage, null, 2));
+  }
+
   let timer = null;
-  const flush = () => {
-    mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data, null, 2));
-    renameSync(tmp, file);
-  };
-  const persist = () => { clearTimeout(timer); timer = setTimeout(flush, 200); };
+  const flush = () => { clearTimeout(timer); writeAtomicSync(file, JSON.stringify({ ...data, schemaVersion: SCHEMA_VERSION }, null, 2)); };
+  const persist = () => { clearTimeout(timer); timer = setTimeout(() => { try { flush(); } catch (e) { console.error('Could not save leads:', e.message); } }, 200); };
   const month = () => new Date().toISOString().slice(0, 7);
   const day = () => new Date().toISOString().slice(0, 10);
 
@@ -32,8 +113,16 @@ export function createStore(file = fileURLToPath(new URL('../data/store.json', i
     all: () => Object.values(data.leads),
     upsert(lead) {
       const prev = data.leads[lead.id];
-      const merged = { saved: false, status: 'Not Contacted', notes: '', outreachDate: null, nextFollowUp: null, crmId: null, discoveredAt: new Date().toISOString(), ...lead };
-      if (prev) for (const k of USER_FIELDS) if (prev[k] !== undefined) merged[k] = prev[k];
+      const merged = { saved: false, status: 'Not Contacted', notes: '', outreachDate: null, nextFollowUp: null, crmId: null, discoveredAt: new Date().toISOString(), history: [], ...lead };
+      if (prev) {
+        for (const k of USER_FIELDS) if (prev[k] !== undefined) merged[k] = prev[k];
+        // Earlier analyses are archived, never overwritten; the newest stays on the lead itself.
+        merged.history = [...(prev.history || [])];
+        if (snapshotNeeded(prev, merged)) merged.history.push(snapshotOf(prev));
+      }
+      // Earlier niche/category associations are never lost.
+      merged.associations = mergeAssociations(prev?.associations, lead.associations);
+      merged.trades = legacyTrades(merged.associations); // legacy field for the current UI/CSV
       data.leads[lead.id] = merged;
       persist();
       return merged;
@@ -63,13 +152,17 @@ export function createStore(file = fileURLToPath(new URL('../data/store.json', i
       get(host) { const h = data.psi[host]; return h && Date.now() - Date.parse(h.at) < PSI_TTL_MS ? h : null; },
       set(host, v) { data.psi[host] = v; persist(); },
     },
-    placesUsage: () => data.usage[month()] || 0,
-    placesUsageDay: () => data.usageDaily[day()] || 0,
+    placesUsage: () => usage.months[month()] || 0,
+    placesUsageDay: () => usage.days[day()] || 0,
+    // Persisted to disk (fsync) BEFORE this returns, and therefore before the request is sent. If the write fails
+    // this throws, the request is not sent and nothing is counted: fail closed, never undercount.
     countPlacesRequest() {
-      data.usage[month()] = (data.usage[month()] || 0) + 1;
-      data.usageDaily[day()] = (data.usageDaily[day()] || 0) + 1;
-      for (const d of Object.keys(data.usageDaily).sort().slice(0, -40)) delete data.usageDaily[d]; // keep ~40 days
-      persist();
+      const m = month(), d = day();
+      const next = { ...usage, months: { ...usage.months, [m]: (usage.months[m] || 0) + 1 }, days: { ...usage.days, [d]: (usage.days[d] || 0) + 1 } };
+      for (const k of Object.keys(next.days).sort().slice(0, -40)) delete next.days[k]; // keep ~40 days
+      try { writeAtomicSync(usageFile, JSON.stringify(next, null, 2)); }
+      catch (err) { throw new Error(`Could not save the usage counter, so the request was not sent (${err.code || err.message}).`); }
+      usage = next;
     },
   };
 }

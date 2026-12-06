@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { getProvider, COUNTRIES } from './discovery/index.mjs';
 import { resolveSelection, buildQueries, labelFor } from './niches.mjs';
 import { createUsage } from './usage.mjs';
+import { redactSecrets } from './env.mjs';
 import { analyzeSite } from './analysis.mjs';
 import { scoreLead } from './scoring.mjs';
 import { recommend } from './recommend.mjs';
@@ -22,7 +23,7 @@ export function createJobs({ store, env, provider = getProvider(env.DISCOVERY_PR
     const job = { id: randomUUID(), stage: 'discovering', done: 0, total: 0, errors: [], leadIds: [], summary: null, params: { country, city, niche, category }, startedAt: Date.now() };
     jobs.set(job.id, job);
     if (jobs.size > 20) jobs.delete(jobs.keys().next().value);
-    run(job).catch((err) => { job.stage = 'error'; job.errors.push(err.message); });
+    run(job).catch((err) => { job.stage = 'error'; job.errors.push(redactSecrets(err.message, env)); try { store.flush(); } catch { /* reported by the store */ } });
     return job;
   }
 
@@ -31,15 +32,17 @@ export function createJobs({ store, env, provider = getProvider(env.DISCOVERY_PR
     const selection = resolveSelection(niche, category);
     const queries = buildQueries(selection, city, COUNTRIES[country].label);
     let searchRequests = 0;
-    const { places, stats } = await discoverFn({
+    const { places, stats, stopped = null } = await discoverFn({
       apiKey: env[provider.keyEnv], country, city, queries, max: MAX_PROSPECTS,
       beforeRequest() {
         const v = usage.check(1, { searchUsed: searchRequests });
-        if (!v.allowed) throw new Error(v.reason);
-        store.countPlacesRequest();
+        if (!v.allowed) throw Object.assign(new Error(v.reason), { code: 'USAGE_LIMIT' });
+        // Saved to disk before the request is sent. If it cannot be saved, the request is not sent.
+        try { store.countPlacesRequest(); } catch (err) { throw Object.assign(err, { code: 'USAGE_LIMIT' }); }
         searchRequests++;
       },
     });
+    if (stopped) job.errors.push(redactSecrets(`Search stopped early: ${stopped.reason} Showing the ${places.length} business(es) found so far.`, env));
     job.stage = 'analysing';
     job.total = places.length;
     job.stats = stats;
@@ -54,28 +57,24 @@ export function createJobs({ store, env, provider = getProvider(env.DISCOVERY_PR
           if (p.website) {
             const fresh = prev?.analysis && prev.website === p.website && Date.now() - Date.parse(prev.analysis.checkedAt) < ANALYSIS_TTL_MS;
             analysis = fresh ? prev.analysis : await analyzeFn(p.website, { psiKey: env.PSI_API_KEY, psiCache: store.psiCache });
-            if (!analysis.checked) job.errors.push(`${p.name}: ${analysis.reason}`);
+            if (!analysis.checked) job.errors.push(redactSecrets(`${p.name}: ${analysis.reason}`, env));
           }
-          // Keep every niche/category that ever found this business; never drop earlier associations.
-          const assoc = new Map();
-          const legacy = (prev?.trades || []).map((category) => ({ niche: 'plumbing_hvac', category }));
-          for (const a of [...(prev?.associations || legacy), ...(p.associations || [])]) assoc.set(`${a.niche}/${a.category}`, { niche: a.niche, category: a.category });
-          const associations = [...assoc.values()];
-          const lead = { ...p, associations, trades: [...new Set(associations.filter((a) => a.niche === 'plumbing_hvac').map((a) => a.category))], country, city, analysis };
+          // The store unions this search's associations with any earlier ones and archives the previous analysis.
+          const lead = { ...p, country, city, analysis };
           lead.score = scoreLead(lead);
           lead.recommendations = recommend(lead);
           lead.updatedAt = new Date().toISOString();
           store.upsert(lead);
           job.leadIds.push(p.id);
         } catch (err) {
-          job.errors.push(`${p.name}: ${err.message}`);
+          job.errors.push(redactSecrets(`${p.name}: ${err.message}`, env));
         }
         job.done++;
       }
     }
     await Promise.all(Array.from({ length: Math.min(ANALYSIS_CONCURRENCY, places.length) }, worker));
     store.flush();
-    job.summary = { found: job.leadIds.length, requestsUsed: stats.requests, ...stats, trades: selection.map(labelFor), searched: selection.map(labelFor) };
+    job.summary = { found: job.leadIds.length, partial: !!stopped, stopReason: stopped ? redactSecrets(stopped.reason, env) : null, requestsUsed: stats.requests, ...stats, trades: selection.map(labelFor), searched: selection.map(labelFor) };
     job.stage = 'done';
   }
 

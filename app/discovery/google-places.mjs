@@ -3,7 +3,9 @@
 //   id, label, keyEnv (env var holding its key, or null), pricing, maxRequestsPerQuery,
 //   discover({ apiKey, country, city, queries:[{niche,category,text}], max, beforeRequest })
 //     -> { places:[{id,name,address,mapsUrl,website,listedProfileUrl,phone,rating,reviewCount,googleCategory,
-//                   businessStatus,associations:[{niche,category}]}], stats }
+//                   businessStatus,associations:[{niche,category}]}], stats, stopped }
+//     `stopped` is null, or { kind:'usage-limit'|'error', reason } when the search ended early; places found so far are still returned.
+//     A beforeRequest() that throws an error with code 'USAGE_LIMIT' stops the search this way.
 //   beforeRequest() is called before EVERY billed HTTP attempt so the caller can enforce usage limits.
 import { sleep } from '../../lead-screener.mjs';
 import { COUNTRIES } from './countries.mjs';
@@ -100,16 +102,28 @@ export async function discover({ apiKey, country, queries, max = 15, beforeReque
   // niche/category that found it, so a business seen in several searches keeps all of its associations.
   const entries = new Map();
 
+  // If a usage limit (or, after at least one good page, an API error) stops the search, everything found so far is
+  // returned with `stopped` set instead of being thrown away. A failure before any page succeeded still throws.
+  let stopped = null;
+  let okPages = 0;
   for (const query of queries) {
     const assoc = { niche: query.niche, category: query.category };
     const assocKey = `${assoc.niche}/${assoc.category}`;
     const qualified = [];
     let pageToken;
     for (let page = 0; page < MAX_PAGES_PER_QUERY; page++) {
-      const json = await searchPage(apiKey, {
-        textQuery: query.text, regionCode: c.region, languageCode: 'en', pageSize: 20,
-        ...(pageToken ? { pageToken } : {}),
-      }, beforeRequest, stats);
+      let json;
+      try {
+        json = await searchPage(apiKey, {
+          textQuery: query.text, regionCode: c.region, languageCode: 'en', pageSize: 20,
+          ...(pageToken ? { pageToken } : {}),
+        }, beforeRequest, stats);
+        okPages++;
+      } catch (err) {
+        if (err.code !== 'USAGE_LIMIT' && okPages === 0) throw err;
+        stopped = { kind: err.code === 'USAGE_LIMIT' ? 'usage-limit' : 'error', reason: err.message };
+        break;
+      }
       for (const raw of json.places || []) {
         stats.raw++;
         const p = normalizePlace(raw, query.niche);
@@ -131,6 +145,7 @@ export async function discover({ apiKey, country, queries, max = 15, beforeReque
     // Best-reviewed first within a query.
     qualified.sort((a, b) => b.rating - a.rating || b.reviewCount - a.reviewCount);
     perQuery.push(qualified);
+    if (stopped) break;
   }
 
   // Interleave queries so a multi-niche search doesn't return only the first one. The total never exceeds `max`.
@@ -140,7 +155,7 @@ export async function discover({ apiKey, country, queries, max = 15, beforeReque
   }
   // Associations are read last so duplicates found by later queries are included.
   const places = selected.map(({ entry, ...p }) => ({ ...p, associations: [...entry.assocs.values()] }));
-  return { places, stats };
+  return { places, stats, stopped };
 }
 
 export const provider = {

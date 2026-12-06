@@ -3,7 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { loadEnv } from './env.mjs';
+import { loadEnv, redactSecrets } from './env.mjs';
 import { createStore, STATUSES } from './store.mjs';
 import { createJobs } from './jobs.mjs';
 import { COUNTRIES, getProvider } from './discovery/index.mjs';
@@ -144,7 +144,7 @@ export function createServer({ env = process.env, store = createStore(), jobsOve
   return http.createServer((req, res) => {
     handle(req, res).catch((err) => {
       const status = err.status || (err.message === 'Unknown status' || /^Dates must/.test(err.message) ? 400 : 500);
-      if (status === 500) console.error(String(err.stack || err).split(env.GOOGLE_PLACES_API_KEY || '\0').join('[key]'));
+      if (status === 500) console.error(redactSecrets(String(err.stack || err), env));
       if (!res.headersSent) fail(res, status, status === 500 ? 'Internal error' : err.message);
     });
   });
@@ -154,7 +154,10 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve
 if (isMain) {
   loadEnv();
   const port = Number(process.env.PORT) || 3210;
-  createServer().listen(port, '127.0.0.1', () => {
+  const store = createStore();
+  // Save pending lead changes if the process is stopped normally. (Usage counters are already on disk at all times.)
+  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { try { store.flush(); } finally { process.exit(0); } });
+  createServer({ store }).listen(port, '127.0.0.1', () => {
     console.log(`Lead Finder running at http://localhost:${port}`);
     if (!process.env.GOOGLE_PLACES_API_KEY) console.warn('GOOGLE_PLACES_API_KEY is not set: discovery is disabled until you add it to .env');
     if (!process.env.PSI_API_KEY) console.warn('PSI_API_KEY is not set: mobile speed will show as unavailable');
