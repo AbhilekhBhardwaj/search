@@ -1,0 +1,25 @@
+{
+  "name": "lead-screener",
+  "version": "1.0.0",
+  "description": "Scores small-business websites by how much a redesign could help them.",
+  "type": "module",
+  "bin": {
+    "lead-screener": "lead-screener.mjs"
+  },
+  "scripts": {
+    "start": "node lead-screener.mjs leads.csv",
+    "app": "node app/server.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "lead-screener.mjs",
+    "app",
+    "public",
+    "migrations"
+  ],
+  "license": "UNLICENSED",
+  "private": true
+}

@@ -1,0 +1,9 @@
+# Never commit secrets. PSI_API_KEY is read from the environment only.
+.env
+.env.*
+*.key
+node_modules/
+# Generated output
+*-scored.csv
+# Lead Finder local data (leads, cache, usage)
+data/
