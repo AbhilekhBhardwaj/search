@@ -4,7 +4,7 @@ import { getProvider, COUNTRIES } from './discovery/index.mjs';
 import { resolveSelection, buildQueries, labelFor } from './niches.mjs';
 import { createUsage } from './usage.mjs';
 import { redactSecrets } from './env.mjs';
-import { analyzeSite } from './analysis.mjs';
+import { analyzeSite, CHECKS_VERSION } from './analysis.mjs';
 import { scoreLead } from './scoring.mjs';
 import { recommend } from './recommend.mjs';
 import { ANALYSIS_TTL_MS } from './store.mjs';
@@ -55,8 +55,12 @@ export function createJobs({ store, env, provider = getProvider(env.DISCOVERY_PR
           const prev = store.get(p.id);
           let analysis = null;
           if (p.website) {
-            const fresh = prev?.analysis && prev.website === p.website && Date.now() - Date.parse(prev.analysis.checkedAt) < ANALYSIS_TTL_MS;
-            analysis = fresh ? prev.analysis : await analyzeFn(p.website, { psiKey: env.PSI_API_KEY, psiCache: store.psiCache });
+            // Run the checks of every niche this business belongs to (earlier associations plus this search's).
+            const legacy = (prev?.trades || []).map((category) => ({ niche: 'plumbing_hvac', category }));
+            const niches = [...new Set([...(prev?.associations || legacy), ...(p.associations || [])].map((x) => x.niche))];
+            const covers = (an) => an.checksVersion === CHECKS_VERSION && niches.every((n) => an.niches?.includes(n));
+            const fresh = prev?.analysis && prev.website === p.website && covers(prev.analysis) && Date.now() - Date.parse(prev.analysis.checkedAt) < ANALYSIS_TTL_MS;
+            analysis = fresh ? prev.analysis : await analyzeFn(p.website, { psiKey: env.PSI_API_KEY, psiCache: store.psiCache, niches });
             if (!analysis.checked) job.errors.push(redactSecrets(`${p.name}: ${analysis.reason}`, env));
           }
           // The store unions this search's associations with any earlier ones and archives the previous analysis.

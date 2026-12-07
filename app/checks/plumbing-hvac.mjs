@@ -1,0 +1,52 @@
+// Plumbing & HVAC website checks. Evidence-based: a feature is "missing" only when the homepage (and any page that
+// would show it) was actually read. Otherwise the result is inconclusive.
+import { hasFormIn, snippet, headlineText, fmtLink } from './helpers.mjs';
+
+const TEL_RE = /href\s*=\s*["']?\s*tel:/i;
+const FORM_PAGE_RE = /quote|estimate|contact|request|book|schedule/i;
+const EMERGENCY_RE = /\b(24\s*[\/x-]?\s*7|24[\s-]*hours?|round[\s-]the[\s-]clock|emergency\s+(service|services|plumb\w*|repair\w*|call\w*|hvac|heating|cooling|furnace|ac|a\/c|air)|same[\s-]day\s+(service|repair\w*)|after[\s-]hours|(open|available)\s+(nights|weekends|7 days))\b/i;
+const AREA_PAGE_RE = /service[\s-]*areas?|areas?[\s-]+(we[\s-]+)?(serve|served|covered)|we[\s-]+serve|coverage|locations?|cities|neighbou?rhoods|towns/i;
+const AREA_TEXT_RE = /\b(service area|areas we serve|we serve|serving)\b/i;
+const pageUrl = (p) => p.url;
+
+export const plumbingHvacChecks = [
+  { id: 'telLink', label: 'Tap-to-call', describe: 'A tel: link on the homepage so mobile visitors can call in one tap.',
+    run(ctx) {
+      if (ctx.jsRendered) return { status: 'inconclusive', evidence: ctx.jsEvidence };
+      return TEL_RE.test(ctx.home.html) ? { status: 'pass', evidence: 'Homepage contains a tel: link' }
+        : { status: 'issue', evidence: 'No tel: (tap-to-call) link found in the homepage HTML' };
+    } },
+
+  { id: 'quoteForm', label: 'Quote or estimate form', describe: 'A form (or embedded form widget) to request a quote, on the homepage or the likely quote/contact page.',
+    async run(ctx) {
+      if (ctx.jsRendered) return { status: 'inconclusive', evidence: ctx.jsEvidence };
+      const f = hasFormIn(ctx.home.html);
+      if (f.found) return { status: 'pass', evidence: `${f.detail} on ${ctx.home.url}`, pages: [ctx.home.url] };
+      const { candidates, tried, good } = await ctx.inspect(FORM_PAGE_RE, { max: 2, accept: (p) => hasFormIn(p.html).found });
+      if (good.length) { const p = good[0].page; return { status: 'pass', evidence: `${hasFormIn(p.html).detail} on ${p.url}`, pages: tried.map((t) => pageUrl(t.page)) }; }
+      const stop = ctx.cannotConclude(tried, { needsNav: false });
+      if (stop) return { ...stop, pages: tried.map((t) => t.page.url) };
+      return { status: 'issue', evidence: `No quote/contact form found on the homepage or the likely contact page (${tried[0]?.page.url || ctx.home.url})`, pages: [ctx.home.url, ...tried.map((t) => t.page.url)] };
+    } },
+
+  { id: 'emergency', label: 'Emergency or 24/7 messaging', describe: 'Homepage wording such as "24/7", "emergency service" or "same-day service".',
+    run(ctx) {
+      if (ctx.jsRendered) return { status: 'inconclusive', evidence: ctx.jsEvidence };
+      const text = `${headlineText(ctx.home.html)} ${ctx.home.text}`;
+      const hit = snippet(text, EMERGENCY_RE);
+      return hit ? { status: 'pass', evidence: `Homepage says: ${hit}`, pages: [ctx.home.url] }
+        : { status: 'issue', evidence: `No emergency, 24/7 or same-day wording found in the homepage title, headings or text (${ctx.home.text.length} characters read)`, pages: [ctx.home.url] };
+    } },
+
+  { id: 'serviceArea', label: 'Service-area pages', describe: 'A dedicated page listing the areas the business serves.',
+    async run(ctx) {
+      if (ctx.jsRendered) return { status: 'inconclusive', evidence: ctx.jsEvidence };
+      const { candidates, tried, good } = await ctx.inspect(AREA_PAGE_RE, { max: 2, accept: (p) => !p.thin });
+      if (good.length) { const g = good[0]; return { status: 'pass', evidence: `Link ${fmtLink(g.link)} leads to a readable page (${g.page.text.length} characters) at ${g.page.url}`, pages: tried.map((t) => t.page.url) }; }
+      const stop = ctx.cannotConclude(tried);
+      if (stop) return { ...stop, pages: tried.map((t) => t.page.url) };
+      const mention = snippet(ctx.home.text, AREA_TEXT_RE);
+      if (mention) return { status: 'info', evidence: `The homepage mentions areas served ("${mention}") but no dedicated service-area page was found among ${ctx.internalLinks.length} internal links`, pages: [ctx.home.url] };
+      return { status: 'issue', evidence: `No service-area page link found among ${ctx.internalLinks.length} internal links, and no service-area wording on the homepage`, pages: [ctx.home.url, ...tried.map((t) => t.page.url)] };
+    } },
+];

@@ -16,13 +16,27 @@ const PSI_TTL_MS = 7 * 24 * 3600 * 1000;
 export const ANALYSIS_TTL_MS = 7 * 24 * 3600 * 1000;
 const USER_FIELDS = ['saved', 'status', 'notes', 'outreachDate', 'nextFollowUp', 'crmId', 'discoveredAt'];
 
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const TRANSIENT = new Set(['EPERM', 'EBUSY', 'EACCES']); // Windows: another process (virus scanner, indexer) has the file open
+
+// Renames can fail briefly on Windows while a scanner holds the target open. Retry for up to ~1s, then give up (fail closed).
+export function renameWithRetry(from, to, rename = renameSync, sleep = sleepSync) {
+  for (let attempt = 0; ; attempt++) {
+    try { return rename(from, to); }
+    catch (err) {
+      if (!TRANSIENT.has(err.code) || attempt >= 14) throw err;
+      sleep(Math.min(5 * 2 ** attempt, 100));
+    }
+  }
+}
+
 // Write to a temp file, fsync it, then rename over the target, so a crash leaves either the old or the new file.
 function writeAtomicSync(file, text) {
   mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
   const fd = openSync(tmp, 'w');
   try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
-  renameSync(tmp, file);
+  renameWithRetry(tmp, file);
 }
 
 function readJson(file, what, hint) {

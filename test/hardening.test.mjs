@@ -109,8 +109,8 @@ test('a search that hits a usage limit part-way returns and saves what it found'
   const r = await J(base, 'POST', '/api/search', { country: 'USA', city: 'Austin', niche: 'plumbing_hvac' });
   assert.equal(r.status, 202);
   const job = await finish(base, (await r.json()).jobId);
-  assert.equal(job.stage, 'done');
-  assert.equal(job.summary.partial, true); assert.match(job.summary.stopReason, /Monthly Google Places request cap/);
+  assert.equal(job.stage, 'done', JSON.stringify(job));
+  assert.equal(job.summary.partial, true, JSON.stringify({ job, calls: calls.length, used: store.placesUsage() })); assert.match(job.summary.stopReason, /Monthly Google Places request cap/);
   assert.match(job.errors.join(' '), /stopped early.*2 business/);
   assert.deepEqual(job.leadIds.sort(), ['a1', 'a2']);
   assert.equal(calls.length, 1); // no request was sent after the limit

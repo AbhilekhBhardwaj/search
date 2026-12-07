@@ -4,6 +4,10 @@
 // Each category carries a provider-neutral search phrase. A future OpenStreetMap provider can add its own
 // tag mapping (e.g. `osm: { craft: 'plumber' }`) to the same category without touching the other layers.
 
+import { plumbingHvacChecks } from './checks/plumbing-hvac.mjs';
+import { dentalChecks } from './checks/dental.mjs';
+import { realEstateChecks } from './checks/real-estate.mjs';
+
 const q = (what) => (city, country) => `${what} in ${city}, ${country}`;
 
 export const NICHES = {
@@ -19,7 +23,7 @@ export const NICHES = {
     chainPattern: /\b(roto[- ]?rooter|mr\.? rooter|rescue rooter|benjamin franklin plumbing|ben franklin plumbing|one hour (heating|air)|aire serv|service experts|mr\.? handyman|mr\.? electric|home ?serve|dyno[- ]?rod|pimlico plumbers|british gas|screwfix|wickes|home depot|lowes?|sears home|american residential services|horizon services|ferguson|plumb center|hughes supply)\b/i,
     // Directory/marketplace hosts that are listed instead of a business's own site.
     directoryPattern: /(^|\.)(angi|angieslist|homeadvisor|thumbtack|yell|checkatrade|bark|mybuilder|ratedpeople)\.[a-z.]+$/i,
-    checks: [], // niche-specific website checks are added in the checks phase
+    checks: plumbingHvacChecks, // website checks specific to this niche (universal checks live in checks/universal.mjs)
   },
   dental: {
     id: 'dental',
@@ -30,7 +34,7 @@ export const NICHES = {
     // Large corporate groups only. Name-based, best effort.
     chainPattern: /\b(aspen dental|western dental|heartland dental|clearchoice|smile ?direct ?club|bupa dental|mydentist)\b/i,
     directoryPattern: /(^|\.)(healthgrades|zocdoc|webmd|yellowpages|nhs|doctify|toothpick)\.[a-z.]+$/i,
-    checks: [],
+    checks: dentalChecks,
   },
   real_estate: {
     id: 'real_estate',
@@ -42,7 +46,7 @@ export const NICHES = {
     // independently owned, so they are deliberately NOT filtered out.
     chainPattern: /\b(zillow|redfin|opendoor|rightmove|zoopla|onthemarket|foxtons|savills|knight frank)\b/i,
     directoryPattern: /(^|\.)(zillow|redfin|realtor|trulia|rightmove|zoopla|onthemarket|homes|movoto)\.[a-z.]+$/i,
-    checks: [],
+    checks: realEstateChecks,
   },
 };
 

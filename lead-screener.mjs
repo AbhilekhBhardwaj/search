@@ -91,9 +91,10 @@ class RobotsBlocked extends Error {}
 
 // One crawler per site: requests are sequential, spaced by REQUEST_DELAY_MS (or Crawl-delay),
 // and every URL — including each redirect hop — is checked against that origin's robots.txt.
-function createCrawler() {
+// `delayMs` exists so tests against a local fixture can run fast; the app and the CLI never pass it (default 1 s).
+function createCrawler({ delayMs: baseDelayMs = REQUEST_DELAY_MS } = {}) {
   const robotsByOrigin = new Map();
-  let delayMs = REQUEST_DELAY_MS;
+  let delayMs = baseDelayMs;
   let lastRequestAt = 0;
 
   async function wait() {
