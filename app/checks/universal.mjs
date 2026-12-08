@@ -119,3 +119,50 @@ export const UNIVERSAL_CHECKS = [
         : { status: 'pass', evidence: `${tested} sampled internal links all responded without errors (not a full crawl)` };
     } },
 ];
+
+// Scoring and advice live with the check definition, so scoring.mjs and recommend.mjs read the same source.
+//   score.max      points awarded when the check reports an issue (0 points otherwise)
+//   score.points   optional (result) => points, for graded checks
+//   advice         used for the recommendation: issue (what was observed), why it matters, how to improve
+// Universal website quality is scored here. cta and contactVisibility are detected for every site but SCORED as
+// conversion checks inside each niche (app/niches.mjs `scoring.shared`), so their weight can differ per niche.
+const UNIVERSAL_META = {
+  viewport: { score: { max: 10 }, advice: { title: 'Make the site mobile-responsive',
+    issue: 'The homepage does not declare a mobile viewport',
+    why: 'Without a viewport tag, phones usually show a shrunken desktop page that visitors have to pinch and zoom.',
+    improve: 'Add a viewport meta tag and a responsive layout so the page fits phone screens.' } },
+  speed: { score: { max: 10, points: (r) => (r.value < 50 ? 10 : 5) }, advice: { title: 'Improve mobile load speed',
+    issue: 'The PageSpeed Insights mobile performance score is below 70',
+    why: 'Slow pages are harder to use on a mobile connection, and visitors can leave before the page finishes loading.',
+    improve: 'Compress and resize images, defer non-essential scripts and review hosting and caching, then re-test with PageSpeed Insights.' } },
+  https: { score: { max: 7 }, advice: { title: 'Serve the site over HTTPS',
+    issue: 'The site does not end up on an HTTPS address',
+    why: 'Browsers label non-HTTPS sites as "Not secure", which can put visitors off, and any form on the site sends data unencrypted.',
+    improve: 'Install an SSL certificate (many hosts include one for free) and redirect every HTTP address to HTTPS.' } },
+  brokenLinks: { score: { max: 4 }, advice: { title: 'Fix broken links',
+    issue: 'Some sampled internal links return errors',
+    why: 'Visitors who land on an error page lose trust and may leave instead of finding what they came for.',
+    improve: 'Repair or redirect the failing links, then re-check the menu and footer links.' } },
+  copyright: { score: { max: 4 }, advice: { title: 'Refresh outdated footer details',
+    issue: 'The footer copyright year is two or more years old',
+    why: 'An out-of-date year can make a site look unmaintained, even if the business is active.',
+    improve: 'Update the copyright year (or remove it) and review the rest of the footer for stale details.' } },
+  contactVisibility: { advice: { title: 'Show the phone number in the header',
+    issue: 'No phone number or tap-to-call link was found in the header area of the homepage',
+    why: 'Visitors who want to call should not have to hunt for the number.',
+    improve: 'Put the phone number (and a call button on mobile) at the top of every page.' } },
+  cta: { advice: { title: 'Add a clear call-to-action near the top',
+    issue: 'No button or link with a quote, booking or call wording was found in the header or top of the homepage',
+    why: 'A clear first action tells visitors what to do next.',
+    improve: 'Add a prominent button in the header and hero area.' } },
+};
+for (const c of UNIVERSAL_CHECKS) if (UNIVERSAL_META[c.id]) Object.assign(c, UNIVERSAL_META[c.id]);
+
+// Shown instead of website checks when a business has no website of its own (a fact stored on the lead).
+export const WEBSITE_PRESENCE = {
+  id: 'noWebsite', label: 'Website presence', score: { max: 35 },
+  advice: { title: 'Create a dedicated website',
+    issue: 'The business has no website of its own on its Google listing',
+    why: 'Without its own site, a business depends on third-party pages and has nowhere to explain its services or capture enquiries.',
+    improve: 'Publish a simple mobile-friendly site with services, service area, phone number and an enquiry form, then link it from the Google Business Profile.' },
+};

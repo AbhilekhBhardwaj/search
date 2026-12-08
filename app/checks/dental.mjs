@@ -75,3 +75,24 @@ export const dentalChecks = [
       return { status: 'issue', evidence: tried.length ? `Inspected ${triedText(tried)}: no insurance or payment information found` : `No insurance or payment page link found among ${ctx.internalLinks.length} internal links, and no insurance wording on the homepage`, pages: [ctx.home.url, ...tried.map((t) => t.page.url)] };
     } },
 ];
+
+// Scoring (conversion points, 35 in total with the shared checks in app/niches.mjs) and advice for each check.
+const META = {
+  booking: { score: { max: 12, overlap: 'primary' }, advice: { title: 'Add online appointment booking',
+    issue: 'No online booking widget or appointment request form was found',
+    why: 'Patients often look for appointments outside office hours; booking or requesting online lets them act straight away.',
+    improve: 'Add an online booking widget or an appointment request form, linked from the header and the homepage.' } },
+  treatmentPages: { score: { max: 8 }, advice: { title: 'Add pages for individual treatments',
+    issue: 'No separate treatment pages were found',
+    why: 'People look for specific treatments such as implants or whitening; a page for each explains what is offered.',
+    improve: 'Add a page for each main treatment with what it involves, who it suits and how to book.' } },
+  newPatient: { score: { max: 6 }, advice: { title: 'Add new-patient information',
+    issue: 'No new-patient page or section was found',
+    why: 'New patients want to know what to expect, what to bring and whether the practice is accepting patients.',
+    improve: 'Add a new-patient page covering the first visit, downloadable forms and how to book.' } },
+  insurance: { score: { max: 5 }, advice: { title: 'Add insurance and payment information',
+    issue: 'No insurance or payment information was found',
+    why: 'Cost and insurance are common questions before someone books.',
+    improve: 'Add a page or section listing accepted insurers, payment options and financing, where offered.' } },
+};
+for (const c of dentalChecks) Object.assign(c, META[c.id]);

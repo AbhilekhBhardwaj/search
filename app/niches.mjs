@@ -24,6 +24,12 @@ export const NICHES = {
     // Directory/marketplace hosts that are listed instead of a business's own site.
     directoryPattern: /(^|\.)(angi|angieslist|homeadvisor|thumbtack|yell|checkatrade|bark|mybuilder|ratedpeople)\.[a-z.]+$/i,
     checks: plumbingHvacChecks, // website checks specific to this niche (universal checks live in checks/universal.mjs)
+    // Conversion scoring (max 35). Niche checks carry their own points; these shared checks are detected for every site
+    // but weighted per niche. Checks that share an overlap group describe one problem and count once (the largest).
+    scoring: { max: 35, shared: {
+      contactVisibility: { max: 4, overlap: 'phone' },
+      cta: { max: 5, overlap: 'primary', improve: 'Add a prominent button in the header and hero area, such as "Get a free quote" or "Call now".' },
+    } },
   },
   dental: {
     id: 'dental',
@@ -35,6 +41,10 @@ export const NICHES = {
     chainPattern: /\b(aspen dental|western dental|heartland dental|clearchoice|smile ?direct ?club|bupa dental|mydentist)\b/i,
     directoryPattern: /(^|\.)(healthgrades|zocdoc|webmd|yellowpages|nhs|doctify|toothpick)\.[a-z.]+$/i,
     checks: dentalChecks,
+    scoring: { max: 35, shared: {
+      contactVisibility: { max: 4 },
+      cta: { max: 4, overlap: 'primary', improve: 'Add a prominent button in the header and hero area, such as "Book an appointment" or "Request a visit".' },
+    } },
   },
   real_estate: {
     id: 'real_estate',
@@ -47,6 +57,10 @@ export const NICHES = {
     chainPattern: /\b(zillow|redfin|opendoor|rightmove|zoopla|onthemarket|foxtons|savills|knight frank)\b/i,
     directoryPattern: /(^|\.)(zillow|redfin|realtor|trulia|rightmove|zoopla|onthemarket|homes|movoto)\.[a-z.]+$/i,
     checks: realEstateChecks,
+    scoring: { max: 35, shared: {
+      contactVisibility: { max: 4 },
+      cta: { max: 4, overlap: 'primary', improve: 'Add a prominent button in the header and hero area, such as "Request a valuation" or "View listings".' },
+    } },
   },
 };
 

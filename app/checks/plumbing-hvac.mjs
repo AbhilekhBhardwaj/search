@@ -50,3 +50,25 @@ export const plumbingHvacChecks = [
       return { status: 'issue', evidence: `No service-area page link found among ${ctx.internalLinks.length} internal links, and no service-area wording on the homepage`, pages: [ctx.home.url, ...tried.map((t) => t.page.url)] };
     } },
 ];
+
+// Scoring (conversion points, 35 in total with the shared checks in app/niches.mjs) and advice for each check.
+// `overlap` names a group whose members describe the same underlying problem: only the largest counts.
+const META = {
+  telLink: { score: { max: 12, overlap: 'phone' }, advice: { title: 'Add tap-to-call',
+    issue: 'No tap-to-call (tel:) link was found on the homepage',
+    why: 'People looking for a plumber or HVAC technician are often on a phone and need help quickly; a tap-to-call link saves them copying the number.',
+    improve: 'Turn the phone number into a tel: link and add a call button that stays visible on mobile.' } },
+  quoteForm: { score: { max: 12, overlap: 'primary' }, advice: { title: 'Add a short quote-request form',
+    issue: 'No quote or estimate request form was found',
+    why: 'A form lets visitors ask for work at any hour without having to phone during office hours.',
+    improve: 'Add a short form (name, phone, the problem, address) on the homepage or on a dedicated quote page.' } },
+  emergency: { score: { max: 5 }, advice: { title: 'State emergency availability',
+    issue: 'No emergency, 24/7 or same-day wording was found on the homepage',
+    why: 'Urgent jobs such as leaks or heating failures are common in this trade, so visitors look for who can come quickly.',
+    improve: 'If the business offers emergency or after-hours service, say so clearly near the top of the homepage and in the header.' } },
+  serviceArea: { score: { max: 6 }, advice: { title: 'Add a service-area page',
+    issue: 'No dedicated service-area page was found',
+    why: 'Visitors (and search engines) need to know which towns and neighbourhoods are served.',
+    improve: 'Add a page listing the areas served, with a separate page for each main area where there is real content to show.' } },
+};
+for (const c of plumbingHvacChecks) Object.assign(c, META[c.id]);

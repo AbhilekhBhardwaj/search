@@ -89,3 +89,24 @@ export const realEstateChecks = [
       return { status: 'issue', evidence: tried.length ? `Inspected ${triedText(tried)}: no contact or enquiry form found` : `No contact or enquiry page link or form found among ${ctx.internalLinks.length} internal links on the homepage`, pages: [ctx.home.url, ...tried.map((t) => t.page.url)] };
     } },
 ];
+
+// Scoring (conversion points, 35 in total with the shared checks in app/niches.mjs) and advice for each check.
+const META = {
+  listings: { score: { max: 10 }, advice: { title: 'Show property listings or a property search',
+    issue: 'No property listings, search form or listings widget was found',
+    why: 'Many visitors come to browse properties; if they cannot see listings, they may go to property portals instead.',
+    improve: 'Show current listings or add a property search, for example through an IDX/MLS feed or a curated listings page.' } },
+  valuation: { score: { max: 10 }, advice: { title: 'Add a valuation or sell-your-home enquiry',
+    issue: 'No valuation or sell-your-home page or form was found',
+    why: 'Sellers look for a quick way to ask what their property is worth, and a valuation request is a common first step.',
+    improve: 'Add a "What is my home worth?" page with a short enquiry form.' } },
+  agents: { score: { max: 5 }, advice: { title: 'Add agent profiles',
+    issue: 'No team or agent profile page was found',
+    why: 'Buyers and sellers choose a person as much as an agency, and profiles help build trust.',
+    improve: 'Add a team page with a photo, role, short bio and contact details for each agent.' } },
+  contactForm: { score: { max: 6, overlap: 'primary' }, advice: { title: 'Add a contact or enquiry form',
+    issue: 'No contact or enquiry form was found',
+    why: 'A form gives visitors who prefer not to phone an easy way to get in touch.',
+    improve: 'Add an enquiry form on the homepage and on a dedicated contact page.' } },
+};
+for (const c of realEstateChecks) Object.assign(c, META[c.id]);

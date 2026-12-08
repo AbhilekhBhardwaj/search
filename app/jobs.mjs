@@ -7,7 +7,7 @@ import { redactSecrets } from './env.mjs';
 import { analyzeSite, CHECKS_VERSION } from './analysis.mjs';
 import { scoreLead } from './scoring.mjs';
 import { recommend } from './recommend.mjs';
-import { ANALYSIS_TTL_MS } from './store.mjs';
+import { ANALYSIS_TTL_MS, mergeAssociations } from './store.mjs';
 
 const ANALYSIS_CONCURRENCY = 3;
 export const MAX_PROSPECTS = 15; // hard limit per search, shared across niches
@@ -64,9 +64,10 @@ export function createJobs({ store, env, provider = getProvider(env.DISCOVERY_PR
             if (!analysis.checked) job.errors.push(redactSecrets(`${p.name}: ${analysis.reason}`, env));
           }
           // The store unions this search's associations with any earlier ones and archives the previous analysis.
-          const lead = { ...p, country, city, analysis };
+          // Score under the lead's FIRST niche, so the score does not change depending on which search ran last.
+          const lead = { ...p, associations: mergeAssociations(prev?.associations, p.associations), country, city, analysis };
           lead.score = scoreLead(lead);
-          lead.recommendations = recommend(lead);
+          lead.recommendations = recommend(lead, lead.score);
           lead.updatedAt = new Date().toISOString();
           store.upsert(lead);
           job.leadIds.push(p.id);
