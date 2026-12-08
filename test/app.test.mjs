@@ -71,7 +71,9 @@ test('unreachable site is reported, not scored', async () => {
   const a = await analyzeSite('http://127.0.0.1:1/');
   assert.equal(a.checked, false);
   const s = scoreLead({ website: 'x', analysis: a, rating: 4.8, reviewCount: 120, phone: '1' });
-  assert.equal(s.categories.mobile.points + s.categories.conversion.points + s.categories.technical.points, 0);
+  assert.equal(s.universal.points + s.niche.points, 0);
+  assert.ok(s.notScored.length > 0 && s.categories.universal.reasons.every((r) => /^Not scored/.test(r.text)));
+  assert.match(s.universal.components[0].reason, /website not analysed/);
 });
 
 test('PageSpeed result is cached per domain (no repeat API call)', async (t) => {
@@ -86,34 +88,37 @@ test('scoring is explainable, bounded and cites evidence', () => {
   const lead = {
     website: 'http://x', rating: 5, reviewCount: 300, phone: '555',
     analysis: { checked: true, emails: [{ email: 'a@x.com', sourceUrl: 'http://x/contact' }], checks: {
-      viewport: { status: 'issue', evidence: 'no viewport' }, telLink: { status: 'issue', evidence: 'no tel' },
-      quoteForm: { status: 'issue', evidence: 'no form' }, cta: { status: 'issue', evidence: 'no cta' }, contactVisibility: { status: 'issue', evidence: 'no phone' },
+      viewport: { status: 'issue', evidence: 'no viewport' },
+      cta: { status: 'issue', evidence: 'no cta' }, contactVisibility: { status: 'issue', evidence: 'no phone' },
       speed: { status: 'issue', value: 30, evidence: 'PSI 30' }, https: { status: 'issue', evidence: 'http' }, brokenLinks: { status: 'issue', evidence: 'b' }, copyright: { status: 'issue', evidence: 'c' },
-    } },
+    }, nicheChecks: { plumbing_hvac: {
+      telLink: { status: 'issue', evidence: 'no tel' }, quoteForm: { status: 'issue', evidence: 'no form' },
+      emergency: { status: 'issue', evidence: 'no 24/7' }, serviceArea: { status: 'issue', evidence: 'no area page' },
+    } } },
   };
   const s = scoreLead(lead);
-  assert.equal(s.categories.mobile.points, 25);
-  assert.equal(s.categories.conversion.points, 25);
-  assert.equal(s.categories.technical.points, 15); // capped (10+8+4+3 = 25)
-  assert.equal(s.categories.reputation.points, 20);
-  assert.equal(s.categories.contactability.points, 15);
+  assert.equal(s.universal.points, 35); // viewport 10 + speed 10 + https 7 + brokenLinks 4 + copyright 4
+  assert.equal(s.niche.points, 35); // telLink 12 + quoteForm 12 + emergency 5 + serviceArea 6; shared cta/contactVisibility overlap and count once
+  assert.equal(s.reputation.points, 15);
+  assert.equal(s.contactability.points, 15);
   assert.equal(s.total, 100);
   assert.ok(Object.values(s.categories).every((c) => c.reasons.length > 0));
   const recs = recommend(lead);
-  assert.ok(recs.length >= 8 && recs.every((r) => r.evidence));
+  assert.ok(recs.length >= 6 && recs.every((r) => r.evidence));
 });
 
 test('inconclusive and unavailable checks add no points', () => {
   const s = scoreLead({ website: 'http://x', rating: null, reviewCount: 0, analysis: { checked: true, emails: [], checks: {
-    telLink: { status: 'inconclusive', evidence: 'js' }, cta: { status: 'inconclusive', evidence: 'js' }, quoteForm: { status: 'inconclusive', evidence: 'js' },
-    contactVisibility: { status: 'inconclusive', evidence: 'js' }, speed: { status: 'unavailable', evidence: 'no key' }, viewport: { status: 'pass' },
-  } } });
-  assert.equal(s.categories.mobile.points + s.categories.conversion.points + s.categories.technical.points, 0);
+    cta: { status: 'inconclusive', evidence: 'js' }, contactVisibility: { status: 'inconclusive', evidence: 'js' },
+    speed: { status: 'unavailable', evidence: 'no key' }, viewport: { status: 'pass' },
+  }, nicheChecks: { plumbing_hvac: { telLink: { status: 'inconclusive', evidence: 'js' }, quoteForm: { status: 'inconclusive', evidence: 'js' } } } } });
+  assert.equal(s.universal.points + s.niche.points, 0);
+  assert.ok(s.notScored.includes('universal/speed') && s.notScored.includes('plumbing_hvac/telLink'));
 });
 
 test('no-website lead is flagged with honest wording', () => {
   const lead = { website: null, rating: 4.5, reviewCount: 50, phone: '1', analysis: null };
-  assert.match(scoreLead(lead).categories.conversion.reasons[0].text, /No website listed on the Google Business Profile/);
+  assert.match(scoreLead(lead).categories.universal.reasons[0].text, /No website listed on the Google Business Profile/);
   assert.equal(recommend(lead).length, 1);
 });
 
