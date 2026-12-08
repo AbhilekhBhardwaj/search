@@ -17,10 +17,10 @@ export function createJobs({ store, env, provider = getProvider(env.DISCOVERY_PR
 
   const active = () => [...jobs.values()].find((j) => j.stage === 'discovering' || j.stage === 'analysing');
 
-  function start({ country, city, niche, category }) {
+  function start({ country, city, niche, category, limit = MAX_PROSPECTS }) {
     if (!env[provider.keyEnv]) throw Object.assign(new Error(`${provider.keyEnv} is not set on the server.`), { status: 400 });
     if (active()) throw Object.assign(new Error('A search is already running. Wait for it to finish.'), { status: 429 });
-    const job = { id: randomUUID(), stage: 'discovering', done: 0, total: 0, errors: [], leadIds: [], summary: null, params: { country, city, niche, category }, startedAt: Date.now() };
+    const job = { id: randomUUID(), stage: 'discovering', done: 0, total: 0, errors: [], leadIds: [], summary: null, params: { country, city, niche, category, limit }, startedAt: Date.now() };
     jobs.set(job.id, job);
     if (jobs.size > 20) jobs.delete(jobs.keys().next().value);
     run(job).catch((err) => { job.stage = 'error'; job.errors.push(redactSecrets(err.message, env)); try { store.flush(); } catch { /* reported by the store */ } });
@@ -28,12 +28,12 @@ export function createJobs({ store, env, provider = getProvider(env.DISCOVERY_PR
   }
 
   async function run(job) {
-    const { country, city, niche, category } = job.params;
+    const { country, city, niche, category, limit } = job.params;
     const selection = resolveSelection(niche, category);
     const queries = buildQueries(selection, city, COUNTRIES[country].label);
     let searchRequests = 0;
     const { places, stats, stopped = null } = await discoverFn({
-      apiKey: env[provider.keyEnv], country, city, queries, max: MAX_PROSPECTS,
+      apiKey: env[provider.keyEnv], country, city, queries, max: Math.min(limit, MAX_PROSPECTS),
       beforeRequest() {
         const v = usage.check(1, { searchUsed: searchRequests });
         if (!v.allowed) throw Object.assign(new Error(v.reason), { code: 'USAGE_LIMIT' });

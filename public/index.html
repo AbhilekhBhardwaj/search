@@ -3,66 +3,85 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Lead Finder — Novaforge</title>
+  <title>Lead Finder · Novaforge Studio</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header class="top">
-    <h1>Lead Finder</h1>
-    <p class="sub">Discover local plumbing and HVAC businesses, check their websites, review the evidence. Nothing is sent automatically.</p>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Lead Finder</span><span class="brand-sub">Novaforge Studio</span></div>
+      <nav class="nav" aria-label="Main">
+        <button class="nav-btn active" data-view="search" type="button">Search</button>
+        <button class="nav-btn" data-view="leads" type="button">Leads</button>
+        <button class="nav-btn" data-view="usage" type="button">Usage <span id="usage-dot" class="dot" hidden></span></button>
+      </nav>
+    </div>
   </header>
 
   <main>
-    <div id="config-warning" class="notice" hidden></div>
+    <div id="banner" class="banner" role="alert" hidden></div>
 
-    <form id="search-form" class="panel search" autocomplete="off">
-      <label>Country
-        <select id="country" required></select>
-      </label>
-      <label class="grow">City
-        <input id="city" required minlength="2" maxlength="80" placeholder="e.g. Austin or Leeds">
-      </label>
-      <label>Category
-        <select id="category">
-          <option value="plumbing">Plumbing</option>
-          <option value="hvac">HVAC</option>
-          <option value="both">Both</option>
-        </select>
-      </label>
-      <button id="find" class="primary" type="submit">Find Leads</button>
-    </form>
-    <p id="usage" class="muted small"></p>
-
-    <section id="progress" class="panel" hidden>
-      <div class="bar"><div id="bar-fill"></div></div>
-      <p id="progress-text" class="muted"></p>
-      <ul id="job-errors" class="errors"></ul>
+    <!-- SEARCH -->
+    <section id="view-search" class="view">
+      <div class="page-head">
+        <h1>Find prospects</h1>
+        <p class="muted">Discover independent businesses in the US and UK, audit their websites, and see what could be improved. Nothing is sent to anyone.</p>
+      </div>
+      <div id="usage-strip" class="usage-strip"></div>
+      <form id="search-form" class="card form-grid" autocomplete="off" novalidate>
+        <label>Country<select id="country"></select></label>
+        <label class="span2">City<input id="city" required minlength="2" maxlength="80" placeholder="e.g. Austin or Leeds"></label>
+        <label>Niche<select id="niche"></select></label>
+        <label>Category<select id="category"></select></label>
+        <label>Prospects (max 15)<input id="limit" type="number" min="1" max="15" value="15" inputmode="numeric"></label>
+        <div id="estimate" class="estimate span3" aria-live="polite"></div>
+        <div class="form-actions"><button id="find" class="btn primary" type="submit">Search</button></div>
+      </form>
+      <section id="progress" class="card progress" hidden aria-live="polite">
+        <div class="progress-head"><strong id="progress-title"></strong><span id="progress-count" class="muted"></span></div>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div id="bar-fill"></div></div>
+        <p id="progress-text" class="muted small"></p>
+        <ul id="job-errors" class="notes"></ul>
+      </section>
     </section>
 
-    <nav class="tabs" aria-label="View">
-      <button id="tab-results" class="tab active" type="button">Results</button>
-      <button id="tab-saved" class="tab" type="button">Saved leads</button>
-    </nav>
-
-    <section id="summary" class="summary" hidden></section>
-
-    <section id="controls" class="controls" hidden>
-      <div id="filters" class="chips" role="group" aria-label="Filters"></div>
-      <label class="sort">Sort
-        <select id="sort">
-          <option value="score">Opportunity score</option>
-          <option value="rating">Rating</option>
-          <option value="reviews">Review count</option>
-          <option value="name">Name</option>
-        </select>
-      </label>
-      <button id="export" type="button">Export CSV</button>
+    <!-- LEADS -->
+    <section id="view-leads" class="view" hidden>
+      <div class="page-head row">
+        <div><h1>Leads</h1><p id="leads-sub" class="muted"></p></div>
+        <button id="export" class="btn" type="button">Export CSV</button>
+      </div>
+      <div class="scopes" role="group" aria-label="Which leads">
+        <button class="scope active" data-scope="search" type="button">This search</button>
+        <button class="scope" data-scope="saved" type="button">Saved</button>
+        <button class="scope" data-scope="all" type="button">All discovered</button>
+      </div>
+      <form id="filters" class="card filters" autocomplete="off">
+        <label>Search<input id="f-text" type="search" placeholder="Name or address"></label>
+        <label>Niche<select id="f-niche"></select></label>
+        <label>Status<select id="f-status"></select></label>
+        <label>Min score<select id="f-score">
+          <option value="">Any</option><option value="35">35+ (medium)</option><option value="60">60+ (high)</option><option value="80">80+</option></select></label>
+        <label>Email<select id="f-email"><option value="">Any</option><option value="1">Has public email</option><option value="0">No public email</option></select></label>
+        <label>Follow-up<select id="f-follow"><option value="">Any</option><option value="due">Due or overdue</option><option value="overdue">Overdue only</option></select></label>
+        <label>Sort by<select id="f-sort"></select></label>
+      </form>
+      <div id="leads-state" class="empty" hidden></div>
+      <div id="cards" class="cards"></div>
     </section>
 
-    <p id="empty" class="muted" hidden></p>
-    <section id="cards" class="cards"></section>
+    <!-- USAGE -->
+    <section id="view-usage" class="view" hidden>
+      <div class="page-head"><h1>Usage</h1><p class="muted">Google Places requests made by this app. Limits are enforced by the server before any request is sent.</p></div>
+      <div id="usage-panel"></div>
+    </section>
   </main>
+
+  <dialog id="history-dialog" aria-labelledby="history-title">
+    <div class="dialog-head"><h2 id="history-title">Analysis history</h2><button id="history-close" class="btn ghost" type="button" aria-label="Close">Close</button></div>
+    <div id="history-body"></div>
+  </dialog>
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js" type="module"></script>
+  <script src="/js/main.js" type="module"></script>
 </body>
 </html>

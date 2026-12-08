@@ -154,10 +154,10 @@ test('places API failure surfaces a clean error without the key', async (t) => {
 });
 
 test('CSV export: columns, evidence, formula-injection protection', () => {
-  const csv = leadsToCsv([{ name: '=HYPERLINK("x")', trades: ['plumbing'], address: 'A, B', website: 'http://x', phone: '+44 113 496 0000', rating: 4.5, reviewCount: 40, status: 'Not Contacted', saved: true, discoveredAt: '2026-12-06T00:00:00Z',
+  const csv = leadsToCsv([{ name: '=HYPERLINK("x")', trades: ['plumbing'], address: 'A, B', website: 'http://x', phone: '+44 113 496 0000', rating: 4.5, reviewCount: 40, status: 'New', saved: true, discoveredAt: '2026-12-06T00:00:00Z',
     score: { total: 50, band: 'medium', categories: { mobile: { reasons: [{ points: 10, text: 'no tel' }] } } },
     analysis: { emails: [{ email: 'a@x.com', sourceUrl: 'http://x/contact' }], checks: { viewport: { status: 'issue', evidence: 'no viewport' } } }, recommendations: [{ title: 'Fix it' }] }]);
-  assert.match(csv, /^﻿business_name,trade/);
+  assert.match(csv, /^﻿business_name,niche/);
   assert.match(csv, /'=HYPERLINK/);
   assert.match(csv, /\+44 113 496 0000/);
   assert.doesNotMatch(csv, /'\+44/);
@@ -187,22 +187,21 @@ test('server: validation, rate limit, job flow, tracking, export, security check
 
   const leads = await (await fetch(base + '/api/leads')).json();
   assert.equal(leads[0].score.total > 0, true);
-  assert.equal(leads[0].status, 'Not Contacted');
+  assert.equal(leads[0].status, 'New');
 
-  const upd = await (await J('PATCH', '/api/leads/pX', { status: 'Emailed', nextFollowUp: '2026-12-20', notes: 'called office' })).json();
-  assert.equal(upd.saved, true); assert.equal(upd.status, 'Emailed'); assert.ok(upd.outreachDate);
+  const upd = await (await J('PATCH', '/api/leads/pX', { status: 'Contacted', nextFollowUp: '2026-12-20', notes: 'called office' })).json();
+  assert.equal(upd.saved, true); assert.equal(upd.status, 'Contacted'); assert.ok(upd.outreachDate);
   assert.equal((await J('PATCH', '/api/leads/pX', { status: 'Bogus' })).status, 400);
   assert.equal((await J('PATCH', '/api/leads/pX', { nextFollowUp: 'tomorrow' })).status, 400);
 
   const csv = await (await fetch(base + '/api/export.csv?saved=1')).text();
-  assert.match(csv, /Test Plumbing/); assert.match(csv, /Emailed/);
-  assert.equal((await J('POST', '/api/leads/pX/crm', {})).status, 400); // CRM not configured
+  assert.match(csv, /Test Plumbing/); assert.match(csv, /Contacted/);
 
   // re-discovery keeps user tracking fields (dedupe by place id)
   const j2 = await (await J('POST', '/api/search', { country: 'USA', city: 'Austin', category: 'plumbing' })).json();
   for (let i = 0; i < 50; i++) { job = await (await fetch(`${base}/api/jobs/${j2.jobId}`)).json(); if (job.stage === 'done') break; await new Promise((r) => setTimeout(r, 50)); }
   const again = await (await fetch(base + '/api/leads')).json();
-  assert.equal(again.length, 1); assert.equal(again[0].status, 'Emailed'); assert.equal(again[0].notes, 'called office');
+  assert.equal(again.length, 1); assert.equal(again[0].status, 'Contacted'); assert.equal(again[0].notes, 'called office');
 });
 
 test('monthly cap blocks a search before it starts, and nothing is billed', async (t) => {

@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node lead-screener.mjs leads.csv",
     "app": "node app/server.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "lint": "node scripts/lint.mjs"
   },
   "engines": {
     "node": ">=18"

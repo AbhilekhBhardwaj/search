@@ -5,19 +5,20 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { loadEnv, redactSecrets } from './env.mjs';
 import { createStore, STATUSES } from './store.mjs';
-import { createJobs } from './jobs.mjs';
+import { createJobs, MAX_PROSPECTS } from './jobs.mjs';
 import { COUNTRIES, getProvider } from './discovery/index.mjs';
 import { listNiches, resolveSelection, ALL_NICHES, DEFAULT_NICHE } from './niches.mjs';
 import { createUsage } from './usage.mjs';
 import { leadsToCsv } from './export.mjs';
-import { pushToCrm, crmConfigured } from './crm.mjs';
+import { parseLeadQuery, selectLeads, leadView, SORTS } from './leads-query.mjs';
+import { historyOf, snapshotAt } from './history.mjs';
 import { HIGH_THRESHOLD } from './scoring.mjs';
 
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
-  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
+const MODULE_PATH = /^\/js\/[\w-]+\.js$/; // front-end modules in public/js/ (no dots or slashes beyond this shape, so no path tricks)
 const SEARCH_LIMIT = { max: 10, windowMs: 3600_000 }; // searches per hour
 
 export function createServer({ env = process.env, store = createStore(), jobsOverrides = {} } = {}) {
@@ -33,7 +34,9 @@ export function createServer({ env = process.env, store = createStore(), jobsOve
     const niche = body.niche || DEFAULT_NICHE; // older clients send only a category
     const category = body.category || 'all';
     const selection = resolveSelection(niche, category);
-    return { country: body.country, city, niche, category, selection };
+    const limit = body.limit === undefined ? MAX_PROSPECTS : Number(body.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PROSPECTS) throw Object.assign(new Error(`Prospect limit must be a whole number from 1 to ${MAX_PROSPECTS}`), { status: 400 });
+    return { country: body.country, city, niche, category, limit, selection };
   }
   const searchTimes = [];
 
@@ -53,7 +56,7 @@ export function createServer({ env = process.env, store = createStore(), jobsOve
   });
 
   // Public view of a lead (everything is already server-computed; no secrets are stored on leads).
-  const view = (l) => l;
+  const view = (l) => leadView(l);
 
   async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost');
@@ -70,12 +73,18 @@ export function createServer({ env = process.env, store = createStore(), jobsOve
       return send(res, 200, await readFile(fileURLToPath(new URL(`../public/${file}`, import.meta.url))), type);
     }
 
+    if (req.method === 'GET' && MODULE_PATH.test(url.pathname)) {
+      let file;
+      try { file = await readFile(fileURLToPath(new URL(`../public${url.pathname}`, import.meta.url))); } catch { return fail(res, 404, 'Not found'); }
+      return send(res, 200, file, 'text/javascript; charset=utf-8');
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/config') {
       return send(res, 200, {
         niches: listNiches(), allNichesId: ALL_NICHES, usage: usage.snapshot(), maxProspects: 15,
-        hasPlacesKey: !!env[provider.keyEnv], hasPsiKey: !!env.PSI_API_KEY, crmConfigured: crmConfigured(env),
+        hasPlacesKey: !!env[provider.keyEnv], hasPsiKey: !!env.PSI_API_KEY,
         placesUsedThisMonth: store.placesUsage(), placesMonthlyCap: usage.limits.monthlyRequestCap,
-        statuses: STATUSES, countries: Object.keys(COUNTRIES), highThreshold: HIGH_THRESHOLD,
+        statuses: STATUSES, sorts: SORTS, countries: Object.keys(COUNTRIES), highThreshold: HIGH_THRESHOLD,
       });
     }
 
@@ -94,7 +103,7 @@ export function createServer({ env = process.env, store = createStore(), jobsOve
       const now = Date.now();
       while (searchTimes.length && now - searchTimes[0] > SEARCH_LIMIT.windowMs) searchTimes.shift();
       if (searchTimes.length >= SEARCH_LIMIT.max) return fail(res, 429, `Search limit reached (${SEARCH_LIMIT.max} per hour)`);
-      const job = jobs.start({ country: s.country, city: s.city, niche: s.niche, category: s.category });
+      const job = jobs.start({ country: s.country, city: s.city, niche: s.niche, category: s.category, limit: s.limit });
       searchTimes.push(now);
       return send(res, 202, { jobId: job.id, estimate: est });
     }
@@ -106,37 +115,28 @@ export function createServer({ env = process.env, store = createStore(), jobsOve
       return send(res, 200, { id: job.id, stage: job.stage, done: job.done, total: job.total, errors: job.errors, summary: job.summary, leadIds: job.leadIds, params: job.params });
     }
 
+    // The list and the CSV export share parseLeadQuery/selectLeads, so a filtered view and its export always match.
     if (req.method === 'GET' && url.pathname === '/api/leads') {
-      const ids = url.searchParams.get('ids');
-      let list = store.all();
-      if (ids) { const set = new Set(ids.split(',')); list = list.filter((l) => set.has(l.id)); }
-      else if (url.searchParams.get('saved') === '1') list = list.filter((l) => l.saved);
-      return send(res, 200, list.map(view));
+      return send(res, 200, selectLeads(store.all(), parseLeadQuery(url.searchParams)).map(view));
     }
 
     if (req.method === 'GET' && url.pathname === '/api/export.csv') {
-      const ids = url.searchParams.get('ids');
-      let list = store.all();
-      if (ids) { const set = new Set(ids.split(',')); list = list.filter((l) => set.has(l.id)); }
-      else if (url.searchParams.get('saved') === '1') list = list.filter((l) => l.saved);
-      list.sort((a, b) => (b.score?.total ?? 0) - (a.score?.total ?? 0));
-      return send(res, 200, leadsToCsv(list), 'text/csv; charset=utf-8', { 'content-disposition': 'attachment; filename="leads.csv"' });
+      return send(res, 200, leadsToCsv(selectLeads(store.all(), parseLeadQuery(url.searchParams))), 'text/csv; charset=utf-8', { 'content-disposition': 'attachment; filename="leads.csv"' });
     }
 
-    if ((m = url.pathname.match(/^\/api\/leads\/([^/]+)(\/crm)?$/))) {
+    // Read-only analysis history: no route can change it.
+    if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/leads\/([^/]+)\/history(?:\/(\d+))?$/))) {
       const id = decodeURIComponent(m[1]);
-      if (req.method === 'PATCH' && !m[2]) {
-        const lead = store.update(id, await readJson(req));
-        return lead ? send(res, 200, view(lead)) : fail(res, 404, 'Unknown lead');
-      }
-      if (req.method === 'POST' && m[2]) {
-        const lead = store.get(id);
-        if (!lead) return fail(res, 404, 'Unknown lead');
-        const out = await pushToCrm(lead, env);
-        store.setCrmId(id, out.id);
-        store.update(id, { saved: true });
-        return send(res, 200, out);
-      }
+      const lead = store.get(id);
+      if (!lead) return fail(res, 404, 'Unknown lead');
+      if (m[2] === undefined) return send(res, 200, historyOf(lead, store.history(id)));
+      const snap = snapshotAt(lead, store.history(id), Number(m[2]));
+      return snap ? send(res, 200, snap) : fail(res, 404, 'Unknown analysis');
+    }
+
+    if (req.method === 'PATCH' && (m = url.pathname.match(/^\/api\/leads\/([^/]+)$/))) {
+      const lead = store.update(decodeURIComponent(m[1]), await readJson(req));
+      return lead ? send(res, 200, view(lead)) : fail(res, 404, 'Unknown lead');
     }
     return fail(res, 404, 'Not found');
   }

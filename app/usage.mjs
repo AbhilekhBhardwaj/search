@@ -73,14 +73,30 @@ export function createUsage({ store, env, provider }) {
     };
   }
 
+  // Display-only warnings (the limits themselves are enforced in check()). 80% warns, 100% means searches are blocked.
+  function warnings(month, day) {
+    const out = [];
+    const add = (scope, used, cap, envName) => {
+      if (!(cap > 0)) { if (cap === 0) out.push({ level: 'limit', scope, used, cap, message: `The ${scope} request cap is 0 (${envName}), so searches are blocked.` }); return; }
+      const pct = used / cap;
+      if (pct >= 1) out.push({ level: 'limit', scope, used, cap, message: `${scope[0].toUpperCase()}${scope.slice(1)} request cap reached (${used} of ${cap}). New searches are blocked.` });
+      else if (pct >= 0.8) out.push({ level: 'warning', scope, used, cap, message: `${Math.round(pct * 100)}% of the ${scope} request cap used (${used} of ${cap}).` });
+    };
+    add('monthly', month, limits.monthlyRequestCap, 'PLACES_MONTHLY_CAP');
+    add('daily', day, limits.dailyRequestCap, 'PLACES_DAILY_CAP');
+    return out;
+  }
+
   function snapshot() {
     const month = store.placesUsage();
     return {
+      warnings: warnings(month, store.placesUsageDay()),
       provider: { id: provider.id, label: provider.label, pricing: provider.pricing },
       limits,
       usage: {
         month, day: store.placesUsageDay(),
         monthlyRemaining: Math.max(0, limits.monthlyRequestCap - month),
+        dailyRemaining: Math.max(0, limits.dailyRequestCap - store.placesUsageDay()),
         freeTierRemaining: Math.max(0, limits.freeRequestsPerMonth - month),
         spendToDateUsd: paidCost(0, month),
       },

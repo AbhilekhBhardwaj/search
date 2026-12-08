@@ -10,11 +10,14 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { legacyTrades } from './niches.mjs';
 
-export const SCHEMA_VERSION = 2;
-export const STATUSES = ['Not Contacted', 'Emailed', 'Replied', 'Call Booked', 'Quoted', 'Won', 'Lost'];
+export const SCHEMA_VERSION = 3;
+export const STATUSES = ['New', 'Contacted', 'Interested', 'Won', 'Lost'];
+// Schema v3 replaced the old seven statuses. The original value is kept on the lead as `legacyStatus`.
+export const LEGACY_STATUS_MAP = { 'Not Contacted': 'New', Emailed: 'Contacted', Replied: 'Contacted', 'Call Booked': 'Interested', Quoted: 'Interested', Won: 'Won', Lost: 'Lost' };
+export const migrateStatus = (s) => (STATUSES.includes(s) ? s : LEGACY_STATUS_MAP[s] || 'New');
 const PSI_TTL_MS = 7 * 24 * 3600 * 1000;
 export const ANALYSIS_TTL_MS = 7 * 24 * 3600 * 1000;
-const USER_FIELDS = ['saved', 'status', 'notes', 'outreachDate', 'nextFollowUp', 'crmId', 'discoveredAt'];
+const USER_FIELDS = ['saved', 'status', 'legacyStatus', 'notes', 'outreachDate', 'nextFollowUp', 'crmId', 'discoveredAt']; // crmId: kept from older versions, no longer used
 
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const TRANSIENT = new Set(['EPERM', 'EBUSY', 'EACCES']); // Windows: another process (virus scanner, indexer) has the file open
@@ -54,6 +57,7 @@ export function mergeAssociations(...lists) {
 // Upgrades an old store object in memory. Never drops data: unknown fields are kept.
 //   v1 (no schemaVersion): leads had `trades` only, score/analysis were overwritten in place, usage lived in store.json.
 //   v2: leads have `associations` and `history`; usage is in usage.json.
+//   v3: statuses are New/Contacted/Interested/Won/Lost; the previous value is kept in `legacyStatus`.
 export function migrateStore(data) {
   const from = data.schemaVersion ?? 1;
   if (from > SCHEMA_VERSION) throw new Error(`store.json is schema version ${from}, newer than this app understands (${SCHEMA_VERSION}). Update the app instead of opening it with an older one.`);
@@ -65,6 +69,12 @@ export function migrateStore(data) {
         associations: l.associations || (l.trades || []).map((category) => ({ niche: 'plumbing_hvac', category })),
         history: l.history || [],
       };
+    }
+  }
+  if (from < 3) {
+    for (const [id, l] of Object.entries(out.leads)) {
+      const status = migrateStatus(l.status);
+      out.leads[id] = { ...l, status, ...(l.status !== undefined && l.status !== status ? { legacyStatus: l.status } : {}) };
     }
   }
   out.schemaVersion = SCHEMA_VERSION;
@@ -127,7 +137,7 @@ export function createStore(file = fileURLToPath(new URL('../data/store.json', i
     all: () => Object.values(data.leads),
     upsert(lead) {
       const prev = data.leads[lead.id];
-      const merged = { saved: false, status: 'Not Contacted', notes: '', outreachDate: null, nextFollowUp: null, crmId: null, discoveredAt: new Date().toISOString(), history: [], ...lead };
+      const merged = { saved: false, status: 'New', notes: '', outreachDate: null, nextFollowUp: null, discoveredAt: new Date().toISOString(), history: [], ...lead };
       if (prev) {
         for (const k of USER_FIELDS) if (prev[k] !== undefined) merged[k] = prev[k];
         // Earlier analyses are archived, never overwritten; the newest stays on the lead itself.
@@ -148,8 +158,8 @@ export function createStore(file = fileURLToPath(new URL('../data/store.json', i
       if ('status' in patch) {
         if (!STATUSES.includes(patch.status)) throw new Error('Unknown status');
         l.status = patch.status;
-        if (patch.status === 'Emailed' && !l.outreachDate) l.outreachDate = new Date().toISOString().slice(0, 10);
-        if (patch.status !== 'Not Contacted') l.saved = true; // tracking implies saving
+        if (patch.status === 'Contacted' && !l.outreachDate) l.outreachDate = new Date().toISOString().slice(0, 10);
+        if (patch.status !== 'New') l.saved = true; // tracking implies saving
       }
       for (const k of ['outreachDate', 'nextFollowUp']) {
         if (k in patch) {
@@ -161,7 +171,8 @@ export function createStore(file = fileURLToPath(new URL('../data/store.json', i
       persist();
       return l;
     },
-    setCrmId(id, crmId) { if (data.leads[id]) { data.leads[id].crmId = crmId; persist(); } },
+    // Analysis history is append-only: it is only ever extended by upsert() and is handed out as a copy.
+    history: (id) => (data.leads[id] ? structuredClone(data.leads[id].history || []) : null),
     psiCache: {
       get(host) { const h = data.psi[host]; return h && Date.now() - Date.parse(h.at) < PSI_TTL_MS ? h : null; },
       set(host, v) { data.psi[host] = v; persist(); },

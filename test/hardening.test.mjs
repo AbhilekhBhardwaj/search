@@ -147,7 +147,7 @@ test('migration from the old (unversioned) store keeps everything and backs it u
   const l = s.get('old1');
   assert.deepEqual(l.associations, [{ niche: 'plumbing_hvac', category: 'plumbing' }, { niche: 'plumbing_hvac', category: 'hvac' }]);
   assert.deepEqual(l.history, []);
-  assert.equal(l.status, 'Emailed'); assert.equal(l.notes, 'called'); assert.equal(l.nextFollowUp, '2026-12-10');
+  assert.equal(l.status, 'Contacted'); assert.equal(l.legacyStatus, 'Emailed'); assert.equal(l.notes, 'called'); assert.equal(l.nextFollowUp, '2026-12-10');
   assert.equal(l.score.total, 42); assert.equal(l.analysis.checkedAt, '2026-12-01T10:00:00Z'); assert.equal(l.customField, 'keep me');
   assert.equal(s.get('old2').associations[0].category, 'hvac');
   // counters moved to usage.json, not lost
@@ -193,7 +193,7 @@ test('reanalysis archives the previous score, analysis, recommendations and time
     score: { total, band: 'x', categories: {} }, recommendations: [{ title: rec }], associations: [{ niche: 'plumbing_hvac', category: 'plumbing' }] });
   s.upsert(mk('2026-12-01T00:00:00Z', 30, 'first'));
   assert.equal(s.get('h1').history.length, 0);
-  s.update('h1', { status: 'Emailed', notes: 'mine' });
+  s.update('h1', { status: 'Contacted', notes: 'mine' });
   s.upsert(mk('2026-12-08T00:00:00Z', 50, 'second'));
   let l = s.get('h1');
   assert.equal(l.score.total, 50); assert.equal(l.recommendations[0].title, 'second'); // latest is visible
@@ -202,7 +202,7 @@ test('reanalysis archives the previous score, analysis, recommendations and time
   assert.equal(l.history[0].analysis.checks.viewport.evidence, 'ev 2026-12-01T00:00:00Z');
   assert.equal(l.history[0].analysisAt, '2026-12-01T00:00:00Z'); assert.equal(l.history[0].recordedAt, '2026-12-01T00:00:00Z'); assert.ok(l.history[0].supersededAt);
   assert.equal(l.history[0].inputs.rating, 4.8);
-  assert.equal(l.status, 'Emailed'); assert.equal(l.notes, 'mine');
+  assert.equal(l.status, 'Contacted'); assert.equal(l.notes, 'mine');
   s.upsert(mk('2026-12-08T00:00:00Z', 50, 'second')); // identical result: nothing new to archive
   assert.equal(s.get('h1').history.length, 1);
   s.upsert(mk('2026-12-15T00:00:00Z', 20, 'third'));
@@ -248,14 +248,14 @@ test('the same business in separate searches in different niches keeps every ass
   const search = async (body) => finish(base, (await (await J(base, 'POST', '/api/search', { country: 'USA', city: 'Austin', ...body })).json()).jobId);
   await search({ niche: 'dental' });
   assert.deepEqual(store.get('dup1').associations, [{ niche: 'dental', category: 'dentist' }]);
-  await J(base, 'PATCH', '/api/leads/dup1', { status: 'Emailed', notes: 'keep' });
+  await J(base, 'PATCH', '/api/leads/dup1', { status: 'Contacted', notes: 'keep' });
   await search({ niche: 'real_estate' });
   await search({ niche: 'plumbing_hvac', category: 'hvac' });
   await search({ niche: 'dental' }); // repeat: no duplicate association
   const l = store.get('dup1');
   assert.deepEqual(l.associations.map((a) => `${a.niche}/${a.category}`).sort(), ['dental/dentist', 'plumbing_hvac/hvac', 'real_estate/real_estate_agent']);
   assert.equal(store.all().length, 2); // one record per business
-  assert.equal(l.status, 'Emailed'); assert.equal(l.notes, 'keep');
+  assert.equal(l.status, 'Contacted'); assert.equal(l.notes, 'keep');
   assert.deepEqual(l.trades, ['hvac']); // legacy field still derived
 });
 
