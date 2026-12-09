@@ -92,7 +92,7 @@ export function findingsOf(score) {
   const label = (r) => ({ scope: r.scope, id: r.id, label: r.label, shared: !!r.shared });
   const issues = [], inconclusive = [], notScored = [];
   for (const r of rows) {
-    if (r.status === 'issue' && r.evidence) issues.push({ ...label(r), evidence: r.evidence, points: r.points, counted: r.points > 0, note: r.overlapWith ? `Same problem as "${rows.find((x) => x.id === r.overlapWith)?.label}", counted once` : r.outcome === 'Issue (no points)' ? 'No points awarded' : null });
+    if (r.status === 'issue' && r.evidence) issues.push({ ...label(r), evidence: r.evidence, points: r.points, confidence: r.confidence ?? null, counted: r.points > 0, note: r.overlapWith ? `Same problem as "${rows.find((x) => x.id === r.overlapWith)?.label}", counted once` : r.outcome === 'Issue (no points)' ? 'No points awarded' : null });
     else if (r.status === 'inconclusive' || r.status === 'unavailable') inconclusive.push({ ...label(r), status: r.status, reason: r.reason || r.evidence });
     else if (r.outcome === 'Not scored') notScored.push({ ...label(r), reason: r.reason });
   }

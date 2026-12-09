@@ -34,7 +34,12 @@ function row({ scope, id, label, max, status, points = 0, evidence = null, outco
 }
 
 // Turns one stored check result into a scored (or explicitly unscored) row.
-function evaluate({ scope, def, max, overlap, result, ref, unscoredReason }) {
+// `confidence` is carried along for display only; it never changes points.
+function evaluate(args) {
+  return { ...evaluateRow(args), confidence: args.result?.confidence ?? null };
+}
+
+function evaluateRow({ scope, def, max, overlap, result, ref, unscoredReason }) {
   const base = { scope, id: def.id, label: def.label, max, ref, overlap };
   if (unscoredReason) return row({ ...base, status: 'not-run', outcome: NOT_SCORED, reason: unscoredReason });
   if (!result) return row({ ...base, status: 'missing', outcome: NOT_SCORED, reason: 'no stored result for this check (the analysis predates it or it did not run)' });

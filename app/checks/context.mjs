@@ -92,6 +92,9 @@ export function createContext({ page, crawler, RobotsBlocked, describeError, psi
 
     cached: (href) => pages.get(key(href)) || null,
 
+    // True when a fetched page is just the homepage again (e.g. /home, or a one-page site linking to its own sections).
+    sameAsHome: (p) => !!p && (p.isHome || (p.text.length > 0 && p.text.slice(0, 600) === homeText.slice(0, 600))),
+
     okPages() { return [home, ...[...pages.values()].filter((p) => p.ok)]; },
 
     // null when it is safe to report a feature as missing; otherwise an inconclusive result explaining why not.

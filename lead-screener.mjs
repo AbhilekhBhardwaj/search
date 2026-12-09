@@ -206,22 +206,25 @@ async function fetchHomepage(rawUrl, crawler) {
   const url = rawUrl.trim();
   const candidates = /^https?:\/\//i.test(url) ? [url] : [`https://${url}`, `http://${url}`];
   let lastErr;
-  // Two rounds: a single slow connect shouldn't drop the lead; an HTTP error status won't change, so it isn't retried.
+  // Two rounds: a single slow connect shouldn't drop the lead. Any HTTP error status (403 block page, 404, 429, 5xx) is
+  // final: the error page is never analysed, the other scheme is not tried, and the site is not crawled further.
   for (let round = 0; round < 2; round++) {
     if (round > 0) await sleep(3000);
     for (const candidate of candidates) {
       try {
         const { res, url: finalUrl } = await crawler.get(candidate);
+        if (!res.ok) {
+          await res.body?.cancel();
+          throw Object.assign(new Error(`HTTP ${res.status}`), { httpStatus: res.status });
+        }
         const html = await res.text();
-        if (!res.ok && html.length < 500) throw Object.assign(new Error(`HTTP ${res.status}`), { httpStatus: res.status });
         const headerDump = [...res.headers].map(([k, v]) => `${k}: ${v}`).join('\n');
         return { finalUrl, html, headerDump };
       } catch (err) {
-        if (err instanceof RobotsBlocked) throw err; // don't retry over http to get around robots.txt
+        if (err instanceof RobotsBlocked || err.httpStatus) throw err; // no retry, no http:// fallback around a refusal
         lastErr = err;
       }
     }
-    if (lastErr?.httpStatus) break;
   }
   throw new Error(`Could not load site (${describeError(lastErr)})`);
 }
@@ -237,31 +240,45 @@ function analyzeHtml(html, headerDump) {
     wpTheme = html.match(/\/wp-content\/themes\/([^/"'?\s]+)/i)?.[1] || '';
   }
 
-  return { hasViewport, hasTel, builder, wpTheme, copyrightYear: findCopyrightYear(html) };
+  const copyright = findCopyright(html);
+  return { hasViewport, hasTel, builder, wpTheme, copyrightYear: copyright.year, copyrightNotice: copyright.notice };
 }
 
-function findCopyrightYear(html) {
+// Returns { year, notice }: the newest plausible year attached to a copyright notice (null if none), and whether any
+// copyright notice (symbol or the word) exists at all. Recognises ©2026, © 2019-2026, "Copyright: 2026", (c), Ⓒ, entities,
+// year ranges, and the year placed before the symbol or before "All rights reserved". A script that prints the year counts as current.
+function findCopyright(html) {
   const footerAt = html.search(/<footer[\s>]/i);
   const regions = footerAt >= 0 ? [html.slice(footerAt), html] : [html];
+  let notice = false;
   for (const region of regions) {
     const text = region
-      // A script that prints the year (e.g. new Date().getFullYear()) means it's always current.
-      .replace(/<script[\s\S]*?<\/script>/gi, (s) => (/getFullYear/.test(s) ? ` ${CURRENT_YEAR} ` : ' '))
+      .replace(/<script[\s\S]*?<\/script>/gi, (sc) => (/getFullYear/.test(sc) ? ' ' + CURRENT_YEAR + ' ' : ' '))
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<[^>]+>/g, ' ')
-      .replace(/&copy;|&#169;|&#xa9;/gi, '©')
-      .replace(/&nbsp;|&#160;/gi, ' ')
+      .replace(/&copy;|&#169;|&#x0*a9;|\(c\)|Ⓒ/gi, '©')
+      .replace(/&nbsp;|&#160;|&ndash;|&#8211;|&mdash;|&#8212;/gi, ' ')
       .replace(/\s+/g, ' ');
     let best = null;
-    for (const m of text.matchAll(/(?:©|\(c\)|copyright)(.{0,60})/gi)) {
-      for (const y of m[1].matchAll(/\b(19[89]\d|20\d\d)\b/g)) {
+    const take = (chunk) => {
+      for (const y of chunk.matchAll(/\b(19[89]\d|20\d\d)\b/g)) {
         const year = Number(y[1]);
         if (year <= CURRENT_YEAR + 1 && (best === null || year > best)) best = year;
       }
+    };
+    for (const m of text.matchAll(/(?:©|copyright|copr\.)/gi)) {
+      notice = true;
+      take(text.slice(m.index, m.index + m[0].length + 60));        // "© 2019-2026", "Copyright: 2026"
+      take(text.slice(Math.max(0, m.index - 12), m.index));         // "2026 ©"
     }
-    if (best !== null) return best;
+    for (const m of text.matchAll(/all rights reserved/gi)) {
+      if (!notice) continue;                                        // only when a copyright notice is also present
+      take(text.slice(Math.max(0, m.index - 16), m.index));         // "2026 All rights reserved"
+      take(text.slice(m.index, m.index + m[0].length + 12));        // "All rights reserved 2026"
+    }
+    if (best !== null) return { year: best, notice: true };
   }
-  return null;
+  return { year: null, notice };
 }
 
 // ---------- Emails ----------

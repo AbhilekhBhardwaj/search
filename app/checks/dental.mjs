@@ -1,12 +1,13 @@
 // Dental website checks. A feature is "missing" only when the pages that would show it were actually read.
-import { hasFormIn, snippet, fmtLink, findAttrMatch, triedText } from './helpers.mjs';
+import { hasFormIn, snippet, fmtLink, findAttrMatch, triedText, mainContentText, proseMention } from './helpers.mjs';
 
 const BOOKING_WIDGET_RE = /zocdoc|nexhealth|localmed|doctible|solutionreach|patientpop|lighthouse360|lh360|calendly|acuityscheduling|setmore|simplybook|appointy|getweave|demandforce|carestack|squareup\.com\/appointments/;
 const BOOKING_PAGE_RE = /appointments?|book(ing)?|schedule|request[\s-]*(a[\s-]*)?(visit|consult\w*|appointment)|reserve/i;
 const TREATMENT_RE = /\b(services|treatments?|procedures?)\b|implants?|invisalign|clear[\s-]aligners?|orthodont\w*|braces|whitening|veneers?|crowns?|bridges?|root[\s-]canals?|cosmetic|general[\s-]dentistry|family[\s-]dentistry|dentures?|periodont\w*|pediatric|children|sedation|emergency[\s-]dental|fillings?|extractions?|wisdom/i;
 const HUB_RE = /\b(services|treatments?|procedures?)\b/i;
-const NEW_PATIENT_RE = /new[\s-]*patients?|first[\s-]*(visit|appointment)|patient[\s-]*(info|information|center|centre|resources|forms|portal)|welcome|what[\s-]to[\s-]expect/i;
-const NEW_PATIENT_TEXT_RE = /\bnew patients?\b|\bfirst visit\b|\bwhat to expect\b/i;
+const NEW_PATIENT_RE = /new[\s-]*patients?|first[\s-]*(visit|appointment)|patient[\s-]*(info|information|center|centre|resources|forms|portal)|welcome|what[\s-]to[\s-]expect|regist(?:er|ration)|become[\s-]*a[\s-]*patient|private[\s-]*patients?/i;
+const NEW_PATIENT_TEXT_RE = /\bnew patients?\b|\bfirst visit\b|\bwhat to expect\b|\bpatient registration\b|\bregist(?:er|ration)\b|\bbecome a patient\b|\bprivate patients?\b/i;
+const NEW_PATIENT_STRONG_RE = /\bnew patients?\b/i; // the clearest wording; registration / first-visit wording is weaker
 const INSURANCE_PAGE_RE = /insurance|payment|financing|fees|membership|dental[\s-]plans?|plans?[\s-]accepted|billing|cost/i;
 const INSURANCE_TEXT_RE = /\b(we\s+(accept|work with|are in[\s-]network)|accept(s|ed)?|in[\s-]network|participat\w+|insurance (plans?|information|accepted|providers?))\b[^.]{0,80}\b(insurance|delta dental|cigna|metlife|aetna|guardian|humana|united ?healthcare|medicaid|medicare|ppo|hmo|dental plans?)\b|\bdelta dental\b|\bmetlife\b|\bcigna\b|\baetna\b/i;
 
@@ -15,7 +16,7 @@ export const dentalChecks = [
     async run(ctx) {
       if (ctx.jsRendered) return { status: 'inconclusive', evidence: ctx.jsEvidence };
       const widget = findAttrMatch(ctx.home.html, BOOKING_WIDGET_RE);
-      if (widget) return { status: 'pass', evidence: `Booking widget on the homepage: ${widget}`, pages: [ctx.home.url] };
+      if (widget) return { status: 'pass', confidence: 'high', evidence: `Booking widget on the homepage: ${widget}`, pages: [ctx.home.url] };
       const homeForm = hasFormIn(ctx.home.html);
       if (homeForm.found && /appointment|book|schedule/i.test(ctx.home.text)) return { status: 'pass', evidence: `${homeForm.detail} with appointment wording on the homepage`, pages: [ctx.home.url] };
       const accept = (p) => hasFormIn(p.html).found || !!findAttrMatch(p.html, BOOKING_WIDGET_RE);
@@ -55,7 +56,14 @@ export const dentalChecks = [
     async run(ctx) {
       if (ctx.jsRendered) return { status: 'inconclusive', evidence: ctx.jsEvidence };
       const { tried, good } = await ctx.inspect(NEW_PATIENT_RE, { max: 2, accept: (p) => !p.thin && NEW_PATIENT_TEXT_RE.test(`${p.text} ${p.url}`) });
-      if (good.length) { const g = good[0]; return { status: 'pass', evidence: `Link ${fmtLink(g.link)} leads to a page about new patients: ${snippet(g.page.text, NEW_PATIENT_TEXT_RE) || g.page.url}`, pages: tried.map((t) => t.page.url) }; }
+      if (good.length) {
+        const g = good[0], same = ctx.sameAsHome(g.page);
+        const content = proseMention(mainContentText(g.page.html), NEW_PATIENT_TEXT_RE); // wording in the page's own prose, not its menus
+        const strong = !!content && NEW_PATIENT_STRONG_RE.test(`${g.link.text} ${g.link.url.pathname}`) && NEW_PATIENT_STRONG_RE.test(content);
+        const confidence = same || !content ? 'low' : strong ? 'high' : 'medium'; // wording found only in navigation is low at most
+        const note = same ? ' (the link leads back to the homepage itself, so this is a section of one page)' : !content ? ' (the wording appears only in navigation or menus, not in the page content)' : confidence === 'medium' ? ' (registration or first-visit wording, not an explicit new-patient page)' : '';
+        return { status: 'pass', confidence, evidence: `Link ${fmtLink(g.link)} leads to a page about new patients: ${content || snippet(g.page.text, NEW_PATIENT_TEXT_RE) || g.page.url}${note}`, pages: tried.map((t) => t.page.url) };
+      }
       const stop = ctx.cannotConclude(tried);
       if (stop) return { ...stop, pages: tried.map((t) => t.page.url) };
       const mention = snippet(ctx.home.text, NEW_PATIENT_TEXT_RE);
@@ -67,9 +75,14 @@ export const dentalChecks = [
     async run(ctx) {
       if (ctx.jsRendered) return { status: 'inconclusive', evidence: ctx.jsEvidence };
       const homeHit = snippet(ctx.home.text, INSURANCE_TEXT_RE);
-      if (homeHit) return { status: 'pass', evidence: `Homepage says: ${homeHit}`, pages: [ctx.home.url] };
+      if (homeHit) return { status: 'pass', confidence: 'high', evidence: `Homepage says: ${homeHit}`, pages: [ctx.home.url] };
       const { tried, good } = await ctx.inspect(INSURANCE_PAGE_RE, { max: 2, accept: (p) => !p.thin && (INSURANCE_TEXT_RE.test(p.text) || /insurance|financing|payment/i.test(p.text)) });
-      if (good.length) { const g = good[0]; return { status: 'pass', evidence: `Link ${fmtLink(g.link)} leads to a page with insurance/payment information: ${snippet(g.page.text, /insurance|financing|payment/i) || g.page.url}`, pages: tried.map((t) => t.page.url) }; }
+      if (good.length) {
+        const g = good[0], same = ctx.sameAsHome(g.page), named = INSURANCE_TEXT_RE.test(g.page.text);
+        const confidence = !same && named ? 'high' : 'low'; // a bare word like "payment" or "financing" is weak evidence
+        const note = same ? ' (the link leads back to the homepage itself)' : named ? '' : ' (only a generic keyword; no named insurer or "we accept" wording)';
+        return { status: 'pass', confidence, evidence: `Link ${fmtLink(g.link)} leads to a page with insurance/payment information: ${snippet(g.page.text, /insurance|financing|payment/i) || g.page.url}${note}`, pages: tried.map((t) => t.page.url) };
+      }
       const stop = ctx.cannotConclude(tried);
       if (stop) return { ...stop, pages: tried.map((t) => t.page.url) };
       return { status: 'issue', evidence: tried.length ? `Inspected ${triedText(tried)}: no insurance or payment information found` : `No insurance or payment page link found among ${ctx.internalLinks.length} internal links, and no insurance wording on the homepage`, pages: [ctx.home.url, ...tried.map((t) => t.page.url)] };
@@ -95,4 +108,4 @@ const META = {
     why: 'Cost and insurance are common questions before someone books.',
     improve: 'Add a page or section listing accepted insurers, payment options and financing, where offered.' } },
 };
-for (const c of dentalChecks) Object.assign(c, META[c.id]);
+for (const c of dentalChecks) Object.assign(c, META[c.id], { confidence: 'medium' });

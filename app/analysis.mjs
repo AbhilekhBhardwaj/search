@@ -11,18 +11,32 @@ import { createContext } from './checks/context.mjs';
 import { UNIVERSAL_CHECKS } from './checks/universal.mjs';
 
 // Bump when check logic or result shape changes so older stored analyses are re-run instead of reused.
-export const CHECKS_VERSION = 2;
+export const CHECKS_VERSION = 3; // 3: homepage HTTP errors are never analysed; checks carry a confidence level
 
 // Until the scoring phase, scoring.mjs still reads these two plumbing/HVAC results from `checks`.
 const LEGACY_MIRROR = { plumbing_hvac: ['telLink', 'quoteForm'] };
 
+// Confidence (high | medium | low) says how strong the evidence behind a pass/issue is. It never changes the score:
+// points depend only on status + evidence (app/scoring.mjs). Inconclusive, unavailable and info results carry none.
 async function runCheck(check, ctx) {
   try {
     const r = await check.run(ctx);
-    return { label: check.label, ...r };
+    const rated = r.status === 'pass' || r.status === 'issue';
+    return { label: check.label, ...r, confidence: rated ? (r.confidence ?? check.confidence ?? 'medium') : null };
   } catch (err) { // a bug or odd page in one check must not lose the others
-    return { label: check.label, status: 'inconclusive', evidence: `Check failed to run: ${describeError(err)}` };
+    return { label: check.label, status: 'inconclusive', evidence: `Check failed to run: ${describeError(err)}`, confidence: null };
   }
+}
+
+// Why a homepage could not be analysed. Every non-OK response is final: the error page is never read as the site.
+export function describeRefusal(err) {
+  if (err instanceof RobotsBlocked) return { blocked: true, reason: 'robots.txt disallows automated access, so the site was not checked' };
+  const s = err.httpStatus;
+  if (s === 401 || s === 403 || s === 429) return { blocked: true, httpStatus: s, reason: `HTTP ${s}: the site refuses automated requests, so it was not analysed and nothing was assumed` };
+  if (s === 404 || s === 410) return { blocked: false, httpStatus: s, reason: `HTTP ${s}: the homepage was not found, so the site was not analysed` };
+  if (s >= 500) return { blocked: false, httpStatus: s, reason: `HTTP ${s}: the server returned an error, so the site was not analysed` };
+  if (s) return { blocked: false, httpStatus: s, reason: `HTTP ${s}: the homepage did not load normally, so the site was not analysed` };
+  return { blocked: false, reason: err.message };
 }
 
 // crawlDelayMs / maxExtraPages exist for tests against local fixtures; the app uses the polite defaults.
@@ -38,9 +52,7 @@ export async function analyzeSite(rawUrl, { psiKey, psiCache, niches = [DEFAULT_
   try {
     page = await fetchHomepage(rawUrl, crawler);
   } catch (err) {
-    const blocked = err instanceof RobotsBlocked;
-    result.reason = blocked ? 'robots.txt disallows automated access, so the site was not checked'
-      : /HTTP (401|403|429|503)/.test(err.message) ? `${err.message}; the site may block automated requests` : err.message;
+    Object.assign(result, describeRefusal(err));
     return result;
   }
   result.checked = true;

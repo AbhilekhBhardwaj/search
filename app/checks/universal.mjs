@@ -42,7 +42,7 @@ export const UNIVERSAL_CHECKS = [
     } },
 
   { id: 'copyright', label: 'Copyright year', describe: 'The footer copyright year is current (within the last year).',
-    run: (ctx) => ctx.a.copyrightYear == null ? { status: 'info', evidence: 'No copyright year found' }
+    run: (ctx) => ctx.a.copyrightYear == null ? { status: 'info', evidence: ctx.a.copyrightNotice ? 'A copyright notice was found but it states no year, so nothing could be assessed' : 'No copyright notice found' }
       : ctx.a.copyrightYear <= CURRENT_YEAR - 2 ? { status: 'issue', value: ctx.a.copyrightYear, evidence: `Footer copyright year is ${ctx.a.copyrightYear} (current year ${CURRENT_YEAR})` }
       : { status: 'pass', value: ctx.a.copyrightYear, evidence: `Footer copyright year is ${ctx.a.copyrightYear}` } },
 
@@ -156,7 +156,12 @@ const UNIVERSAL_META = {
     why: 'A clear first action tells visitors what to do next.',
     improve: 'Add a prominent button in the header and hero area.' } },
 };
-for (const c of UNIVERSAL_CHECKS) if (UNIVERSAL_META[c.id]) Object.assign(c, UNIVERSAL_META[c.id]);
+// How strong the evidence behind a pass/issue usually is (a result can override it). Never affects points.
+const DEFAULT_CONFIDENCE = { https: 'high', viewport: 'high', speed: 'high', copyright: 'high', contactVisibility: 'medium', cta: 'medium', brokenLinks: 'medium' };
+for (const c of UNIVERSAL_CHECKS) {
+  if (UNIVERSAL_META[c.id]) Object.assign(c, UNIVERSAL_META[c.id]);
+  if (DEFAULT_CONFIDENCE[c.id]) c.confidence = DEFAULT_CONFIDENCE[c.id];
+}
 
 // Shown instead of website checks when a business has no website of its own (a fact stored on the lead).
 export const WEBSITE_PRESENCE = {

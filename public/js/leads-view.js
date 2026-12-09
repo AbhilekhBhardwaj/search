@@ -49,7 +49,7 @@ function findingsBlock(l) {
   if (!f?.available) return el('section', { class: 'block' }, el('h4', {}, 'Website problems'), el('p', { class: 'muted' }, 'This lead was analysed by an older version. Search again to refresh its audit.'));
   return el('div', {},
     el('section', { class: 'block' }, el('h4', {}, `Website problems `, el('span', { class: 'count bad' }, String(f.issues.length))),
-      f.issues.length ? el('ul', { class: 'findings' }, f.issues.map((i) => el('li', { class: 'issue' }, el('b', {}, i.label), el('span', {}, i.evidence), i.note ? el('em', {}, i.note) : null))) : el('p', { class: 'muted' }, 'No problems detected by the automated checks.')),
+      f.issues.length ? el('ul', { class: 'findings' }, f.issues.map((i) => el('li', { class: 'issue' }, el('b', {}, i.label), el('span', {}, i.evidence), i.confidence ? el('em', {}, `Confidence: ${i.confidence}`) : null, i.note ? el('em', {}, i.note) : null))) : el('p', { class: 'muted' }, 'No problems detected by the automated checks.')),
     f.inconclusive.length ? el('section', { class: 'block' }, el('h4', {}, 'Could not verify ', el('span', { class: 'count warn' }, String(f.inconclusive.length))),
       el('p', { class: 'muted small' }, 'These are not counted as problems or scored. The check could not reach a reliable answer.'),
       el('ul', { class: 'findings' }, f.inconclusive.map((i) => el('li', { class: 'unsure' }, el('b', {}, i.label), el('span', {}, i.reason || 'Inconclusive'))))) : null,
@@ -65,7 +65,7 @@ function recsBlock(l) {
       el('div', { class: 'rec-head' }, el('b', {}, r.title), r.priority ? el('span', { class: `pill ${r.priority}` }, r.priority) : null),
       el('p', {}, r.improvement || r.action),
       r.why ? el('p', { class: 'muted small' }, r.why) : null,
-      el('p', { class: 'evidence' }, el('span', {}, 'Evidence: '), r.evidence),
+      el('p', { class: 'evidence' }, el('span', {}, 'Evidence: '), r.evidence, r.confidence ? el('span', { class: 'muted small' }, `  (confidence: ${r.confidence}; does not change the score)`) : null),
       r.related?.length ? el('p', { class: 'muted small' }, 'Also related: ', r.related.map((x) => x.check).join(', ')) : null))));
 }
 

@@ -20,7 +20,7 @@ export function recommend(lead, score = scoreLead(lead)) {
     out.push({
       id: `${r.scope}/${r.id}`, checkId: r.id, scope: r.shared ? 'universal' : r.scope, ref: r.ref,
       title: advice.title, observed: advice.issue, evidence: r.evidence, why: advice.why, improvement: improve,
-      points: r.points, priority: priority(r.points), related, analysisAt: score.analysisAt,
+      points: r.points, priority: priority(r.points), confidence: r.confidence ?? null, related, analysisAt: score.analysisAt,
       action: improve, // legacy field name used by the current UI
     });
   }
