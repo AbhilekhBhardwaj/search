@@ -8,6 +8,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { analyzeSite } from '../app/analysis.mjs';
+import { findEmails } from '../lead-screener.mjs';
 import { scoreLead } from '../app/scoring.mjs';
 import { recommend } from '../app/recommend.mjs';
 import { createStore, isCalendarDate } from '../app/store.mjs';
@@ -312,4 +313,37 @@ test('B6: informational results (jsRendered, builder, mobileNav, info outcomes, 
   // an info result that tries to carry a confidence has it removed
   const lead = leadFor(site.url, a); const s = scoreLead(lead);
   assert.ok([...s.universal.components, ...s.niche.components].filter((r) => ['info', 'inconclusive', 'unavailable'].includes(r.status)).every((r) => r.confidence === null));
+});
+
+// ---------------- Email extraction on long unbroken text (EMAIL_RE must not be quadratic) ----------------
+
+const noPagesCrawler = { get: async () => { throw new Error('no extra pages in this test'); } }; // contact pages are not needed here
+const emailsOf = async (html) => (await findEmails({ finalUrl: 'http://acme.test/', html }, noPagesCrawler)).emails.map((e) => e.email);
+
+test('email extraction: normal addresses are still found (text, mailto, mixed case, punctuation, subdomain)', async () => {
+  const html = '<html><body><p>Write to Info@Acme.test or call us. Sales: sales@shop.acme.test.</p>'
+    + '<a href="mailto:owner+leads@acme.test?subject=Hi">Mail</a><p>Not ours: someone@other.example</p>'
+    + '<p>Plain text, jo.smith_1@acme.test, and trailing dot jane@acme.test.</p></body></html>';
+  const found = (await emailsOf(html)).sort();
+  assert.deepEqual(found, ['info@acme.test', 'jane@acme.test', 'jo.smith_1@acme.test', 'owner+leads@acme.test', 'sales@shop.acme.test']);
+});
+
+test('email extraction: a very long unbroken string is linear-time, and addresses next to it are still found', async () => {
+  const run = (n) => 'a'.repeat(n);
+  const timeFor = async (n) => { const t0 = process.hrtime.bigint(); await emailsOf(`<html><body><p>${run(n)}</p></body></html>`); return Number(process.hrtime.bigint() - t0) / 1e6; };
+  await timeFor(1000); // warm up
+  const ms = await timeFor(1_900_000);
+  assert.ok(ms < 1500, `1.9 MB unbroken run took ${ms.toFixed(0)} ms (the old pattern took hours)`);
+  // growth check: 4x the input must not cost anywhere near 16x (quadratic); allow generous noise
+  const small = Math.max(await timeFor(100_000), 1); const big = await timeFor(400_000);
+  assert.ok(big < small * 12 + 50, `100 KB: ${small.toFixed(1)} ms, 400 KB: ${big.toFixed(1)} ms`);
+  // runs of address characters (dots, plus, dash) with no "@" are also fine, and a real address after the run is found
+  const mixed = `<html><body><p>${'a.b-c+d_'.repeat(100_000)} contact us at hello@acme.test</p></body></html>`;
+  const t0 = Date.now(); const found = await emailsOf(mixed);
+  assert.ok(Date.now() - t0 < 1500); assert.deepEqual(found, ['hello@acme.test']);
+});
+
+test('email extraction: an address glued to a preceding run of address characters is matched as one token, not split', async () => {
+  // "xhello@acme.test" is a single address; the lookbehind must not turn it into "hello@acme.test"
+  assert.deepEqual(await emailsOf('<html><body><p>xhello@acme.test</p></body></html>'), ['xhello@acme.test']);
 });

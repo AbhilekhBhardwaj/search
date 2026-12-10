@@ -330,7 +330,7 @@ function findCopyright(html) {
 
 // ---------- Emails ----------
 
-const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}/gi;
+const EMAIL_RE = /(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}/gi;
 const FILE_EXT_RE = /\.(png|jpe?g|gif|svg|webp|avif|ico|css|js|json|xml)$/i; // e.g. "logo@2x.png"
 
 function decodeEntities(s) {
