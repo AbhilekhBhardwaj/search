@@ -157,10 +157,10 @@ const UNIVERSAL_META = {
     improve: 'Add a prominent button in the header and hero area.' } },
 };
 // How strong the evidence behind a pass/issue usually is (a result can override it). Never affects points.
-const DEFAULT_CONFIDENCE = { https: 'high', viewport: 'high', speed: 'high', copyright: 'high', contactVisibility: 'medium', cta: 'medium', brokenLinks: 'medium' };
+const DEFAULT_CONFIDENCE = { jsRendered: null, https: 'high', viewport: 'high', speed: 'high', copyright: 'high', contactVisibility: 'medium', cta: 'medium', brokenLinks: 'medium' };
 for (const c of UNIVERSAL_CHECKS) {
   if (UNIVERSAL_META[c.id]) Object.assign(c, UNIVERSAL_META[c.id]);
-  if (DEFAULT_CONFIDENCE[c.id]) c.confidence = DEFAULT_CONFIDENCE[c.id];
+  if (c.id in DEFAULT_CONFIDENCE) c.confidence = DEFAULT_CONFIDENCE[c.id]; // null = informational, no confidence
 }
 
 // Shown instead of website checks when a business has no website of its own (a fact stored on the lead).

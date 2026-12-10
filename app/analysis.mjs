@@ -22,7 +22,9 @@ async function runCheck(check, ctx) {
   try {
     const r = await check.run(ctx);
     const rated = r.status === 'pass' || r.status === 'issue';
-    return { label: check.label, ...r, confidence: rated ? (r.confidence ?? check.confidence ?? 'medium') : null };
+    // Only a real pass/issue carries a confidence. A check (or result) can say `confidence: null` to opt out, e.g. an informational pass.
+    const own = 'confidence' in r ? r.confidence : check.confidence;
+    return { label: check.label, ...r, confidence: rated ? (own === undefined ? 'medium' : own) : null };
   } catch (err) { // a bug or odd page in one check must not lose the others
     return { label: check.label, status: 'inconclusive', evidence: `Check failed to run: ${describeError(err)}`, confidence: null };
   }
@@ -31,6 +33,7 @@ async function runCheck(check, ctx) {
 // Why a homepage could not be analysed. Every non-OK response is final: the error page is never read as the site.
 export function describeRefusal(err) {
   if (err instanceof RobotsBlocked) return { blocked: true, reason: 'robots.txt disallows automated access, so the site was not checked' };
+  if (err.notAnalysable) return { blocked: false, unanalysable: err.kind, reason: err.message };
   const s = err.httpStatus;
   if (s === 401 || s === 403 || s === 429) return { blocked: true, httpStatus: s, reason: `HTTP ${s}: the site refuses automated requests, so it was not analysed and nothing was assumed` };
   if (s === 404 || s === 410) return { blocked: false, httpStatus: s, reason: `HTTP ${s}: the homepage was not found, so the site was not analysed` };

@@ -202,6 +202,45 @@ function robotsPatternToRegex(pattern) {
 
 // ---------- Homepage checks ----------
 
+const HOMEPAGE_MAX_BYTES = 2_000_000; // about 2 MB: far above any real homepage, far below what could hurt the app
+
+// The homepage was reachable but cannot be analysed as a website (not HTML, or too large). Not a crawl error: the site is
+// reported as "not analysed" with the reason, and nothing about it is scored.
+class NotAnalysable extends Error {
+  constructor(message, kind) { super(message); this.notAnalysable = true; this.kind = kind; }
+}
+
+// Reads at most maxBytes of the body. The limit is enforced while streaming (and up front from Content-Length), so an
+// oversized or endless response is cancelled instead of being downloaded. Nothing partial is ever returned.
+async function readBodyLimited(res, maxBytes) {
+  const tooLarge = (how) => new NotAnalysable('The homepage is larger than ' + (maxBytes / 1_000_000) + ' MB (' + how + '), so the site was not analysed', 'too-large');
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) { await res.body?.cancel(); throw tooLarge('Content-Length ' + declared + ' bytes'); }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) { await reader.cancel().catch(() => {}); throw tooLarge('more than ' + maxBytes + ' bytes received'); }
+    chunks.push(value);
+  }
+  return new TextDecoder('utf-8').decode(Buffer.concat(chunks));
+}
+
+// Content types that are clearly not a web page are rejected without reading the body. Missing, text/plain and
+// octet-stream types are ambiguous, and an HTML type can be wrong, so the body is also sniffed.
+const HTML_TYPES = /^(text\/html|application\/xhtml\+xml)$/;
+const AMBIGUOUS_TYPES = /^(text\/plain|application\/octet-stream)$/;
+function looksLikeHtml(text) {
+  const head = text.replace(/^\uFEFF/, '').trimStart().slice(0, 100_000);
+  if (/^(%PDF|\x89PNG|GIF8|PK\x03\x04)/.test(head)) return false;
+  if (/^[\[{]/.test(head) && !/<(html|body|!doctype\s+html)\b/i.test(head)) return false; // JSON
+  return /<(!doctype\s+html|html|head|body|title|meta|div|p|a|h[1-6]|script|link|nav|header|main|section|img|form|ul|table|span)\b/i.test(head);
+}
+
 async function fetchHomepage(rawUrl, crawler) {
   const url = rawUrl.trim();
   const candidates = /^https?:\/\//i.test(url) ? [url] : [`https://${url}`, `http://${url}`];
@@ -217,11 +256,19 @@ async function fetchHomepage(rawUrl, crawler) {
           await res.body?.cancel();
           throw Object.assign(new Error(`HTTP ${res.status}`), { httpStatus: res.status });
         }
-        const html = await res.text();
+        const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        if (type && !HTML_TYPES.test(type) && !AMBIGUOUS_TYPES.test(type)) {
+          await res.body?.cancel();
+          throw new NotAnalysable('The homepage is not an HTML page (content type ' + type + '), so the site was not analysed', 'not-html');
+        }
+        const html = await readBodyLimited(res, HOMEPAGE_MAX_BYTES);
+        if (!looksLikeHtml(html)) {
+          throw new NotAnalysable('The homepage content does not look like HTML' + (type ? ' (content type ' + type + ')' : '') + ', so the site was not analysed', 'not-html');
+        }
         const headerDump = [...res.headers].map(([k, v]) => `${k}: ${v}`).join('\n');
         return { finalUrl, html, headerDump };
       } catch (err) {
-        if (err instanceof RobotsBlocked || err.httpStatus) throw err; // no retry, no http:// fallback around a refusal
+        if (err instanceof RobotsBlocked || err.httpStatus || err.notAnalysable) throw err; // no retry, no http:// fallback around a refusal
         lastErr = err;
       }
     }

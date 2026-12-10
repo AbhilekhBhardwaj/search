@@ -4,7 +4,8 @@
 //   discover({ apiKey, country, city, queries:[{niche,category,text}], max, beforeRequest })
 //     -> { places:[{id,name,address,mapsUrl,website,listedProfileUrl,phone,rating,reviewCount,googleCategory,
 //                   businessStatus,associations:[{niche,category}]}], stats, stopped }
-//     `stopped` is null, or { kind:'usage-limit'|'error', reason } when the search ended early; places found so far are still returned.
+//     `stopped` is null, or { kind:'usage-limit'|'error', reason } when the whole search ended early; places found so far are still returned.
+//     `queryErrors` lists searches (niche/category) that failed after retries while the others kept running: [{ niche, category, query, page, reason }].
 //     A beforeRequest() that throws an error with code 'USAGE_LIMIT' stops the search this way.
 //   beforeRequest() is called before EVERY billed HTTP attempt so the caller can enforce usage limits.
 import { sleep } from '../../lead-screener.mjs';
@@ -83,14 +84,14 @@ async function searchPage(apiKey, body, beforeRequest, stats) {
       if (res.ok) return json;
       const msg = `Places API ${res.status}: ${json?.error?.message || res.statusText}`.split(apiKey).join('[key]');
       if (res.status !== 429 && res.status < 500) throw Object.assign(new Error(msg), { fatal: true });
-      lastErr = new Error(msg);
+      lastErr = Object.assign(new Error(msg), { status: res.status });
     } catch (err) {
       if (err.fatal) throw err;
       lastErr = err.name === 'TimeoutError' ? new Error('Places API timed out') : err;
     }
     if (attempt < MAX_ATTEMPTS) await sleep(2 ** attempt * 800 + Math.random() * 500);
   }
-  throw new Error(`Places request failed after ${MAX_ATTEMPTS} attempts (${lastErr?.message})`);
+  throw Object.assign(new Error(`Places request failed after ${MAX_ATTEMPTS} attempts (${lastErr?.message})`), { status: lastErr?.status });
 }
 
 export async function discover({ apiKey, country, queries, max = 15, beforeRequest = () => {} }) {
@@ -104,13 +105,19 @@ export async function discover({ apiKey, country, queries, max = 15, beforeReque
 
   // If a usage limit (or, after at least one good page, an API error) stops the search, everything found so far is
   // returned with `stopped` set instead of being thrown away. A failure before any page succeeded still throws.
+  // A failure that is specific to one search (server error, timeout, network) is recorded in queryErrors and the remaining
+  // searches still run. Failures that would hit every search stop the whole search: usage limits, 429 (quota/rate) and 4xx
+  // errors such as an invalid key. Two searches in a row failing with no success in between also stops it (probable outage).
   let stopped = null;
   let okPages = 0;
+  const queryErrors = [];
+  let consecutiveFailures = 0;
   for (const query of queries) {
     const assoc = { niche: query.niche, category: query.category };
     const assocKey = `${assoc.niche}/${assoc.category}`;
     const qualified = [];
     let pageToken;
+    let failedQuery = false;
     for (let page = 0; page < MAX_PAGES_PER_QUERY; page++) {
       let json;
       try {
@@ -120,8 +127,13 @@ export async function discover({ apiKey, country, queries, max = 15, beforeReque
         }, beforeRequest, stats);
         okPages++;
       } catch (err) {
-        if (err.code !== 'USAGE_LIMIT' && okPages === 0) throw err;
-        stopped = { kind: err.code === 'USAGE_LIMIT' ? 'usage-limit' : 'error', reason: err.message };
+        if (err.code === 'USAGE_LIMIT' || err.fatal || err.status === 429) {
+          if (err.code !== 'USAGE_LIMIT' && okPages === 0) throw err;
+          stopped = { kind: err.code === 'USAGE_LIMIT' ? 'usage-limit' : 'error', reason: err.message };
+        } else {
+          queryErrors.push({ niche: query.niche, category: query.category, query: query.text, page: page + 1, reason: err.message });
+          failedQuery = true;
+        }
         break;
       }
       for (const raw of json.places || []) {
@@ -146,7 +158,10 @@ export async function discover({ apiKey, country, queries, max = 15, beforeReque
     qualified.sort((a, b) => b.rating - a.rating || b.reviewCount - a.reviewCount);
     perQuery.push(qualified);
     if (stopped) break;
+    consecutiveFailures = failedQuery ? consecutiveFailures + 1 : 0;
+    if (consecutiveFailures >= 2) { stopped = { kind: 'error', reason: `Two searches in a row failed, so the remaining searches were not run (${queryErrors[queryErrors.length - 1].reason})` }; break; }
   }
+  if (okPages === 0 && queryErrors.length && (!stopped || stopped.kind === 'error')) throw new Error(queryErrors[0].reason);
 
   // Interleave queries so a multi-niche search doesn't return only the first one. The total never exceeds `max`.
   const selected = [];
@@ -155,7 +170,7 @@ export async function discover({ apiKey, country, queries, max = 15, beforeReque
   }
   // Associations are read last so duplicates found by later queries are included.
   const places = selected.map(({ entry, ...p }) => ({ ...p, associations: [...entry.assocs.values()] }));
-  return { places, stats, stopped };
+  return { places, stats, stopped, queryErrors };
 }
 
 export const provider = {

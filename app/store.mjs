@@ -95,6 +95,15 @@ const snapshotOf = (l) => structuredClone({
   inputs: { rating: l.rating ?? null, reviewCount: l.reviewCount ?? null, website: l.website ?? null, phone: l.phone ?? null },
 });
 
+// True only for a real calendar date written as YYYY-MM-DD (rejects 2026-02-31, 2026-13-01, 2025-02-29).
+export function isCalendarDate(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const date = new Date(Date.UTC(y, mo - 1, d));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d;
+}
+
 export function createStore(file = fileURLToPath(new URL('../data/store.json', import.meta.url))) {
   const usageFile = path.join(path.dirname(file), 'usage.json');
   let data = { schemaVersion: SCHEMA_VERSION, leads: {}, psi: {} };
@@ -151,23 +160,32 @@ export function createStore(file = fileURLToPath(new URL('../data/store.json', i
       persist();
       return merged;
     },
+    // Tracking fields only. The whole patch is validated first and applied only if every field is valid, so a rejected
+    // update leaves the stored lead exactly as it was. Types are checked, not coerced.
     update(id, patch) {
       const l = data.leads[id];
       if (!l) return null;
-      if ('saved' in patch) l.saved = !!patch.saved;
+      const bad = (message) => Object.assign(new Error(message), { status: 400 });
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw bad('Update must be a JSON object');
+      if ('saved' in patch && typeof patch.saved !== 'boolean') throw bad('saved must be true or false');
+      if ('status' in patch && (typeof patch.status !== 'string' || !STATUSES.includes(patch.status))) throw bad('Unknown status');
+      if ('notes' in patch && typeof patch.notes !== 'string') throw bad('notes must be text');
+      for (const k of ['outreachDate', 'nextFollowUp']) {
+        if (!(k in patch)) continue;
+        const v = patch[k];
+        if (v === null || v === '') continue; // clears the date
+        if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw bad('Dates must be YYYY-MM-DD');
+        if (!isCalendarDate(v)) throw bad(`${v} is not a real calendar date`);
+      }
+      // ---- all fields valid: apply ----
+      if ('saved' in patch) l.saved = patch.saved;
       if ('status' in patch) {
-        if (!STATUSES.includes(patch.status)) throw new Error('Unknown status');
         l.status = patch.status;
         if (patch.status === 'Contacted' && !l.outreachDate) l.outreachDate = new Date().toISOString().slice(0, 10);
         if (patch.status !== 'New') l.saved = true; // tracking implies saving
       }
-      for (const k of ['outreachDate', 'nextFollowUp']) {
-        if (k in patch) {
-          if (patch[k] && !/^\d{4}-\d{2}-\d{2}$/.test(patch[k])) throw new Error('Dates must be YYYY-MM-DD');
-          l[k] = patch[k] || null;
-        }
-      }
-      if ('notes' in patch) l.notes = String(patch.notes).slice(0, 4000);
+      for (const k of ['outreachDate', 'nextFollowUp']) if (k in patch) l[k] = patch[k] || null;
+      if ('notes' in patch) l.notes = patch.notes.slice(0, 4000);
       persist();
       return l;
     },

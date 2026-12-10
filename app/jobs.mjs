@@ -32,7 +32,7 @@ export function createJobs({ store, env, provider = getProvider(env.DISCOVERY_PR
     const selection = resolveSelection(niche, category);
     const queries = buildQueries(selection, city, COUNTRIES[country].label);
     let searchRequests = 0;
-    const { places, stats, stopped = null } = await discoverFn({
+    const { places, stats, stopped = null, queryErrors = [] } = await discoverFn({
       apiKey: env[provider.keyEnv], country, city, queries, max: Math.min(limit, MAX_PROSPECTS),
       beforeRequest() {
         const v = usage.check(1, { searchUsed: searchRequests });
@@ -42,6 +42,9 @@ export function createJobs({ store, env, provider = getProvider(env.DISCOVERY_PR
         searchRequests++;
       },
     });
+    // A search (niche/category) that failed while the others kept running: say which one, and that the rest was kept.
+    const failedSearches = queryErrors.map((q) => ({ search: labelFor(q), page: q.page, reason: redactSecrets(q.reason, env) }));
+    for (const f of failedSearches) job.errors.push(`${f.search}: search failed on page ${f.page} (${f.reason}). Results from the other searches were kept.`);
     if (stopped) job.errors.push(redactSecrets(`Search stopped early: ${stopped.reason} Showing the ${places.length} business(es) found so far.`, env));
     job.stage = 'analysing';
     job.total = places.length;
@@ -79,7 +82,7 @@ export function createJobs({ store, env, provider = getProvider(env.DISCOVERY_PR
     }
     await Promise.all(Array.from({ length: Math.min(ANALYSIS_CONCURRENCY, places.length) }, worker));
     store.flush();
-    job.summary = { found: job.leadIds.length, partial: !!stopped, stopReason: stopped ? redactSecrets(stopped.reason, env) : null, requestsUsed: stats.requests, ...stats, trades: selection.map(labelFor), searched: selection.map(labelFor) };
+    job.summary = { found: job.leadIds.length, partial: !!stopped || failedSearches.length > 0, failedSearches, stopReason: stopped ? redactSecrets(stopped.reason, env) : null, requestsUsed: stats.requests, ...stats, trades: selection.map(labelFor), searched: selection.map(labelFor) };
     job.stage = 'done';
   }
 
